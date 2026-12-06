@@ -37,7 +37,7 @@ L'import de PDF utilise `pdftotext` (paquet `poppler-utils`), déjà présent da
 
 ## Déploiement
 
-Image : `ghcr.io/maxizeub/soundsim:<version>`, construite par GitHub Actions à chaque tag `v*`.
+Image : `ghcr.io/maxizeub/soundsim:<version>`, construite par GitHub Actions à chaque push sur `main` (étiquette = version de `crates/server/Cargo.toml`, plus `sha-…`). Changer de version = changer ce numéro.
 Voir `docker-compose.yml`. Les données (projets, bibliothèque, résultats 3D) sont dans `/data` : les résultats 3D se recalculent, mais la bibliothèque et les projets doivent être sauvegardés.
 
 ## Architecture
