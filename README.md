@@ -14,6 +14,7 @@ Logiciel auto-hébergé de simulation de caissons et de sound system, écrit en 
 | Propagation 3D basses fréquences : modes de salle, interférences, diffraction par les caissons et obstacles | **FDTD 3D** (équation des ondes, schéma SLF 7 points, parois à impédance de Kowalczyk–van Walstijn, couches absorbantes pour le plein air) | validé : champ libre ±1 dB, premier mode de salle à ±1,5 Hz, plein air ±1,5 dB à 25 m |
 | Propagation hautes fréquences | sources images (salle parallélépipédique) ou sol seul (plein air), directivité piston, absorption de l'air ISO 9613-1 | indicative (pas de diffusion ni de directivité mesurée) |
 | Bibliothèque HP | saisie, **import de datasheet PDF 100 % local** (poppler, OCR tesseract pour les scans, aucune IA ni service en ligne), aperçu de la page avec les valeurs surlignées, courbes .frd/.zma/REW | dépend de la fiche |
+| Musique sur la piste | morceau rejoué dans le navigateur à travers des biquads équivalents à chaque sortie ; la carte de chaque sortie est pondérée par son niveau instantané ; écoute par convolution avec la réponse impulsionnelle calculée au point choisi | indicative (somme énergétique des voies, pas de propagation instantanée) |
 | Import Hornresp | enregistrement .txt (sections S1…Sn, Con/Exp/Par, chambres Vrc/Vtc, HP) → pavillon avant ou tapped horn | géométrie exacte, chambre lumpée |
 | Géométrie | blocs ou **STL** (voxelisés) pour les caissons et obstacles | à la taille de la grille (≈ λ/10 à fmax) |
 
@@ -24,7 +25,6 @@ La FDTD tourne sous `fmax` (250–400 Hz selon la taille du lieu) ; au-dessus, l
 - Directivité réelle des caissons à partir des STEP : maillage Gmsh + BEM (Bempp-cl) dans un conteneur annexe.
 - Absorption des parois par bande d'octave, salles non parallélépipédiques (STL de la salle).
 - FDTD sur GPU (Vulkan / wgpu, Tesla P4) et découpage NUMA.
-- Lecture d'un morceau : carte 3D animée par voie et écoute au point choisi.
 - Public modélisé (silhouettes, absorption).
 - Import des mesures REW pour comparer simulé / mesuré.
 

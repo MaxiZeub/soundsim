@@ -195,6 +195,8 @@ pub struct Prepared {
     pub dir: Directive,
     pub images: Vec<Image>,
     pub position: [f64; 3],
+    /// sortie du processeur ("" = branchée en direct)
+    pub output: String,
 }
 
 pub fn prepare(p: &Project, freqs: &[f64]) -> Result<Vec<Prepared>, String> {
@@ -218,7 +220,7 @@ pub fn prepare(p: &Project, freqs: &[f64]) -> Result<Vec<Prepared>, String> {
             Environment::Outdoor { ground_absorption, .. } => ground_images(s.position, *ground_absorption),
             Environment::Room { size, absorption, ism_order, .. } => images(&RoomBox { size: *size, absorption: *absorption }, s.position, *ism_order),
         };
-        out.push(Prepared { id: s.id.clone(), name: s.name.clone(), a, dir, images: ims, position: s.position });
+        out.push(Prepared { id: s.id.clone(), name: s.name.clone(), a, dir, images: ims, position: s.position, output: s.output_id.clone().filter(|_| outp.is_some()).unwrap_or_default() });
     }
     if out.is_empty() {
         return Err("aucune source active".into());
@@ -337,6 +339,9 @@ pub struct MapResult {
     pub spl: Vec<Vec<f32>>,
     /// bandes : (nom, dB SPL [cellule]) — somme énergétique des fréquences de la bande
     pub bands: Vec<(String, Vec<f32>)>,
+    /// contribution de chaque sortie du processeur seule (id sortie, dB SPL [cellule]),
+    /// moyenne énergétique sur toutes les fréquences de la carte (≈ bruit rose si tiers d'octave)
+    pub outputs: Vec<(String, Vec<f32>)>,
 }
 
 /// Carte SPL sur le plan horizontal à p.map_height, aux fréquences `freqs`.
@@ -348,22 +353,42 @@ pub fn spl_map(p: &Project, fd: Option<&FdtdSet>, freqs: &[f64], bands: &[(Strin
     let nx = (size[0] / step).ceil() as usize;
     let ny = (size[1] / step).ceil() as usize;
     let z = p.map_height;
-    let cells: Vec<Vec<f32>> = (0..nx * ny)
+    let mut outs: Vec<String> = vec![];
+    for s in &srcs {
+        if !outs.contains(&s.output) {
+            outs.push(s.output.clone());
+        }
+    }
+    let (cells, per_out): (Vec<Vec<f32>>, Vec<Vec<f64>>) = (0..nx * ny)
         .into_par_iter()
         .map(|i| {
             let pos = [(i % nx) as f64 * step + step / 2.0, (i / nx) as f64 * step + step / 2.0, z];
-            freqs
+            let mut e_out = vec![0.0f64; outs.len()];
+            let v = freqs
                 .iter()
                 .enumerate()
                 .map(|(k, &f)| {
                     let mut tot = C64::new(0.0, 0.0);
+                    let mut by_out = vec![C64::new(0.0, 0.0); outs.len()];
                     for s in &srcs {
-                        tot += s.a[k] * h_source(p, s, fd, pos, None, f, &atm);
+                        let h = s.a[k] * h_source(p, s, fd, pos, None, f, &atm);
+                        tot += h;
+                        by_out[outs.iter().position(|o| o == &s.output).unwrap()] += h;
+                    }
+                    for (j, b) in by_out.iter().enumerate() {
+                        e_out[j] += b.norm_sqr();
                     }
                     crate::acoustics::spl(tot.norm()) as f32
                 })
-                .collect()
+                .collect();
+            (v, e_out)
         })
+        .unzip();
+    let nf = freqs.len().max(1) as f64;
+    let outputs: Vec<(String, Vec<f32>)> = outs
+        .iter()
+        .enumerate()
+        .map(|(j, id)| (id.clone(), per_out.iter().map(|e| if e[j] > 0.0 { crate::acoustics::spl((e[j] / nf).sqrt()) as f32 } else { f32::NAN }).collect()))
         .collect();
     let spl: Vec<Vec<f32>> = (0..freqs.len()).map(|k| cells.iter().map(|c| c[k]).collect()).collect();
     let bands_out = bands
@@ -383,7 +408,42 @@ pub fn spl_map(p: &Project, fd: Option<&FdtdSet>, freqs: &[f64], bands: &[(Strin
             (name.clone(), v)
         })
         .collect();
-    Ok(MapResult { z, step, nx, ny, freqs: freqs.to_vec(), spl, bands: bands_out })
+    Ok(MapResult { z, step, nx, ny, freqs: freqs.to_vec(), spl, bands: bands_out, outputs })
+}
+
+/// Réponse impulsionnelle du système complet en un point (Pa pour l'entrée pleine échelle =
+/// tension réglée de chaque source), échantillonnée à `fs`, longueur `n` (puissance de 2).
+/// Évaluée sur une grille linéaire (Δf = fs/n), donc retards et réflexions exacts ; 0 sous 15 Hz.
+pub fn point_ir(p: &Project, fd: Option<&FdtdSet>, pos: [f64; 3], li: Option<usize>, fs: f64, n: usize) -> Result<Vec<f32>, String> {
+    use rustfft::FftPlanner;
+    let nb = n / 2 + 1;
+    let fmax = (fs / 2.0).min(20000.0);
+    let freqs: Vec<f64> = (0..nb).map(|k| k as f64 * fs / n as f64).collect();
+    let fe: Vec<f64> = freqs.iter().map(|&f| f.clamp(15.0, fmax)).collect();
+    let srcs = prepare(p, &fe)?;
+    let atm = p.environment.atmos();
+    let h: Vec<C64> = fe
+        .par_iter()
+        .enumerate()
+        .map(|(k, &f)| {
+            let fr = freqs[k];
+            if fr < 10.0 || fr > fmax {
+                return C64::new(0.0, 0.0);
+            }
+            // fondus aux extrémités (10–15 Hz, dernier 10 % avant fmax)
+            let w = if fr < 15.0 { (fr - 10.0) / 5.0 } else if fr > 0.9 * fmax { (fmax - fr) / (0.1 * fmax) } else { 1.0 };
+            srcs.iter().map(|s| s.a[k] * h_source(p, s, fd, pos, li, f, &atm)).sum::<C64>() * w
+        })
+        .collect();
+    let mut buf: Vec<C64> = vec![C64::new(0.0, 0.0); n];
+    for k in 0..nb {
+        buf[k] = h[k];
+        if k > 0 && k < n - k {
+            buf[n - k] = h[k].conj();
+        }
+    }
+    FftPlanner::<f64>::new().plan_fft_inverse(n).process(&mut buf);
+    Ok(buf.iter().map(|c| (c.re / n as f64) as f32).collect())
 }
 
 /// Scène FDTD à partir de l'environnement, des caissons (blocs ou STL) et des obstacles.

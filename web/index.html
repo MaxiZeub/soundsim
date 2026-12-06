@@ -55,6 +55,13 @@
         <div id="colorbar"></div>
         <button id="mapCalc">Recalculer la carte</button>
         <p class="muted" id="mapInfo"></p>
+        <h3>Musique sur la piste</h3>
+        <p class="muted small">Importe un morceau : la carte s'anime au rythme de chaque voie du processeur. Choisis un point (ou clique sur la carte avec <b>Alt</b>) pour entendre le morceau tel qu'il y arrive (au casque, indicatif).</p>
+        <label class="file" style="display:inline-block">Morceau (mp3, wav, flac…)<input type="file" id="musIn" accept="audio/*"></label>
+        <p><button id="musPlay" disabled>▶ Lecture</button> <span id="musInfo" class="small muted"></span></p>
+        <label>Niveau du système <span class="unit">dB (0 = tensions réglées)</span><input type="range" id="musVol" min="-30" max="20" step="1" value="0"></label>
+        <label>Écoute <select id="musEar"><option value="">directe (sans salle)</option></select></label>
+        <p class="small" id="musLevel"></p>
         <div id="placeBox"></div>
         <h3>Calcul ondulatoire 3D (FDTD)</h3>
         <p class="muted small">Résout l'équation des ondes sur une grille 3D en basses fréquences : interférences, modes de salle, diffraction par les caissons. Au-dessus, sources images.</p>

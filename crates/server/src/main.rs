@@ -181,6 +181,7 @@ async fn main() {
         .route("/projects/{id}/cabinet/{cid}", post(cabinet_ep))
         .route("/projects/{id}/points", post(points_ep))
         .route("/projects/{id}/map", post(map_ep))
+        .route("/projects/{id}/ir", post(ir_ep))
         .route("/projects/{id}/fdtd", post(fdtd_start).get(fdtd_status))
         .route("/projects/{id}/snapshots", get(snapshots_ep))
         .route("/projects/{id}/stl", post(upload_stl))
@@ -419,8 +420,44 @@ async fn map_ep(State(st): State<AppState>, Path(id): Path<String>, Json(r): Jso
         "z": m.z, "step": m.step, "nx": m.nx, "ny": m.ny, "freqs": m.freqs, "used_fdtd": used_fdtd,
         "spl": m.spl.iter().map(enc).collect::<Vec<_>>(),
         "bands": m.bands.iter().map(|(n, v)| json!({"name": n, "spl": enc(v)})).collect::<Vec<_>>(),
+        "outputs": m.outputs.iter().map(|(id, v)| json!({"id": id, "spl": enc(v)})).collect::<Vec<_>>(),
     }))
     .into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct IrReq {
+    project: Option<Project>,
+    position: [f64; 3],
+    listener: Option<usize>,
+    #[serde(default = "fs48")]
+    fs: f64,
+}
+fn fs48() -> f64 {
+    48000.0
+}
+
+/// Réponse impulsionnelle en un point, pour écouter un morceau « depuis la piste » (convolution navigateur).
+async fn ir_ep(State(st): State<AppState>, Path(id): Path<String>, Json(r): Json<IrReq>) -> ApiResult {
+    let p = match r.project {
+        Some(mut p) => {
+            p.drivers = st.library();
+            p
+        }
+        None => st.load_project(&id)?,
+    };
+    let fs = r.fs.clamp(22050.0, 96000.0);
+    // longueur : trajet le plus long du domaine + réverbération (sources images) ≈ 2 × diagonale / c + 0,3 s
+    let sz = p.environment.size();
+    let diag = (sz[0] * sz[0] + sz[1] * sz[1] + sz[2] * sz[2]).sqrt();
+    let secs = 2.0 * diag / soundsim_core::acoustics::C0 + 0.3;
+    let n = ((secs * fs) as usize).next_power_of_two().clamp(16384, 262144);
+    let fd = st.fdtd_for(&id, &p);
+    let li = r.listener;
+    let pos = r.position;
+    let ir = tokio::task::spawn_blocking(move || system::point_ir(&p, fd.as_deref(), pos, li, fs, n)).await.map_err(bad)?.map_err(bad)?;
+    let b: Vec<u8> = ir.iter().flat_map(|x| x.to_le_bytes()).collect();
+    Ok(Json(json!({"fs": fs, "n": n, "ir": base64::engine::general_purpose::STANDARD.encode(b)})).into_response())
 }
 
 // ---------- FDTD ----------

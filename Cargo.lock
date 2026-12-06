@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "soundsim-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "num-complex",
  "rayon",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "soundsim-server"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "axum",
  "base64",

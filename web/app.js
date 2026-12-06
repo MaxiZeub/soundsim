@@ -24,14 +24,14 @@ const S = { pid: null, project: null, library: [], dirty: false, fdtdValid: fals
 $$('nav button').forEach(b => b.onclick = () => {
   $$('nav button').forEach(x => x.classList.toggle('active', x === b));
   $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
-  if (b.dataset.tab === 'vue3d') { initThree(); resize3d(); if (!S.map) calcMap(); refreshFdtd(); renderPlaceBox(); }
+  if (b.dataset.tab === 'vue3d') { initThree(); resize3d(); if (!S.map) calcMap(); refreshFdtd(); renderPlaceBox(); musRefreshEar(); }
   if (b.dataset.tab === 'caissons') renderCabs();
   if (b.dataset.tab === 'hp') renderDrivers();
   if (b.dataset.tab === 'env') renderEnv();
   window.dispatchEvent(new Event('resize'));
 });
 
-function markDirty() { S.dirty = true; $('#dirty').textContent = 'modifié (non enregistré)'; recalcPoints(); S.map = null; }
+function markDirty() { if (typeof M !== 'undefined') { M.ir = null; M.irRef = null; } S.dirty = true; $('#dirty').textContent = 'modifié (non enregistré)'; recalcPoints(); S.map = null; }
 
 // ---------------- projets ----------------
 async function loadProjects(select) {
@@ -568,6 +568,11 @@ function setupDrag() {
   let drag = null;
   dom.addEventListener('pointerdown', ev => {
     if (!S.project || ev.button !== 0) return;
+    if (ev.altKey) {
+      const pt = hitPlane(ev, S.project.map_height);
+      if (pt) { M.clickPos = [+pt.x.toFixed(2), +pt.y.toFixed(2), S.project.map_height]; musRefreshEar(); $('#musEar').value = 'c'; if (M.ctx) loadIr(); }
+      ev.preventDefault(); return;
+    }
     aim(ev);
     const hit = ray.intersectObjects(T.group.children.filter(o => o.userData.kind), false)[0];
     if (!hit) return;
@@ -683,6 +688,160 @@ function addMapMesh() {
   let lbl = $('#colorbarLbl'); if (!lbl) { lbl = document.createElement('div'); lbl.id = 'colorbarLbl'; $('#colorbar').after(lbl); }
   lbl.innerHTML = `<span>${lo.toFixed(0)} dB</span><span>${(lo + range / 2).toFixed(0)}</span><span>${mx.toFixed(0)} dB SPL</span>`;
 }
+// ---------------- musique : carte animée par voie + écoute en un point ----------------
+// Chaque sortie du processeur est rejouée dans le navigateur avec des biquads équivalents ;
+// son niveau instantané (rapporté au niveau moyen du morceau et à la part de bruit rose qui
+// passe dans la bande) pondère la carte de cette sortie. Somme énergétique des sorties.
+const M = { ctx: null, buf: null, src: null, t0: 0, off: 0, playing: false, an: [], ir: null, irRef: null, conv: null };
+window.__ss.M = M;
+const bwQs = n => Array.from({ length: Math.floor(n / 2) }, (_, k) => 1 / (2 * Math.cos(Math.PI * (2 * k + 1) / (2 * n))));
+function biquadsFor(ctx, f) {
+  const mk = (type, fc, q, g) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = Math.min(fc, ctx.sampleRate / 2 - 100); if (q != null) b.Q.value = q; if (g != null) b.gain.value = g; return b; };
+  if (f.type === 'highpass' || f.type === 'lowpass') {
+    const n = f.order || 4;
+    let qs = [];
+    if (f.alignment === 'linkwitz_riley') { const h = bwQs(n / 2); qs = [...h, ...h]; if ((n / 2) % 2) qs.push(0.5, 0.5); }
+    else { qs = bwQs(n); if (n % 2) qs.push(0.5); }
+    // Web Audio : pour lowpass/highpass, Q est exprimé en dB (résonance)
+    return qs.map(q => mk(f.type, f.fc, 20 * Math.log10(q)));
+  }
+  if (f.type === 'peq') return [mk('peaking', f.fc, f.q ?? 1, f.gain_db ?? 0)];
+  if (f.type === 'low_shelf') return [mk('lowshelf', f.fc, null, f.gain_db ?? 0)];
+  if (f.type === 'high_shelf') return [mk('highshelf', f.fc, null, f.gain_db ?? 0)];
+  if (f.type === 'allpass') return [mk('allpass', f.fc, f.q ?? 0.707)];
+  return [];
+}
+function buildAnalysers() {
+  const ctx = M.ctx, p = S.project;
+  M.an.forEach(a => a.input.disconnect());
+  const outs = (p.outputs || []).filter(o => !o.mute && p.sources.some(s => s.enabled && s.output_id === o.id));
+  const fr = new Float32Array(Array.from({ length: 120 }, (_, i) => 20 * Math.pow(1000, i / 119)));
+  M.an = outs.map(o => {
+    const chain = o.filters.flatMap(f => biquadsFor(ctx, f));
+    const input = ctx.createGain(), an = ctx.createAnalyser(); an.fftSize = 2048;
+    let node = input; chain.forEach(b => { node.connect(b); node = b; }); node.connect(an);
+    // l'analyseur doit être tiré par la destination pour être traité (gain nul)
+    if (!M.sink) { M.sink = ctx.createGain(); M.sink.gain.value = 0; M.sink.connect(ctx.destination); }
+    an.connect(M.sink);
+    // part du bruit rose (moyenne en log f) qui traverse la chaîne
+    const mag = new Float32Array(fr.length).fill(1), tmp = new Float32Array(fr.length), ph = new Float32Array(fr.length);
+    chain.forEach(b => { b.getFrequencyResponse(fr, tmp, ph); tmp.forEach((v, i) => mag[i] *= v); });
+    const frac = mag.reduce((a, v) => a + v * v, 0) / fr.length;
+    return { id: o.id, name: o.name, color: o.color, input, an, frac: Math.max(frac, 1e-6), lvl: -60, buf: new Float32Array(an.fftSize) };
+  });
+}
+async function loadIr() {
+  const v = $('#musEar').value;
+  M.ir = null;
+  if (v === '') { wireOutput(); return; }
+  const p = S.project, li = v.startsWith('l') ? +v.slice(1) : null;
+  const pos = li != null ? p.listeners[li].position : M.clickPos;
+  $('#musInfo').textContent = 'calcul de la réponse au point…';
+  try {
+    const r = await api(`/projects/${S.pid}/ir`, { json: { project: p, position: pos, listener: li, fs: M.ctx.sampleRate } });
+    const b = atob(r.ir), u8 = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u8[i] = b.charCodeAt(i);
+    const ir = new Float32Array(u8.buffer);
+    const e = Math.sqrt(ir.reduce((a, x) => a + x * x, 0));
+    // une référence commune à tous les points : les écarts de niveau entre points restent audibles
+    if (!M.irRef) M.irRef = e || 1;
+    const ab = M.ctx.createBuffer(1, ir.length, r.fs); ab.copyToChannel(ir.map(x => x / M.irRef), 0);
+    M.ir = ab;
+    $('#musInfo').textContent = `écoute au point (${pos.map(x => fmt(x, 1)).join(', ')}) : ${fmt(20 * Math.log10(e / M.irRef), 1)} dB par rapport au premier point écouté`;
+  } catch (err) { $('#musInfo').textContent = 'Erreur : ' + err.message; }
+  wireOutput();
+}
+function wireOutput() {
+  if (!M.src) return;
+  if (M.out) { try { M.src.disconnect(M.out); } catch { } }
+  M.out?.disconnect();
+  const lim = M.ctx.createDynamicsCompressor(); lim.threshold.value = -3; lim.ratio.value = 20; lim.connect(M.ctx.destination);
+  if (M.ir) { const c = M.ctx.createConvolver(); c.normalize = false; c.buffer = M.ir; c.connect(lim); M.out = c; }
+  else { const g = M.ctx.createGain(); g.connect(lim); M.out = g; }
+  M.src.connect(M.out);
+}
+function musRefreshEar() {
+  const p = S.project, cur = $('#musEar').value;
+  $('#musEar').innerHTML = '<option value="">directe (sans salle)</option>' + p.listeners.map((l, i) => `<option value="l${i}">${esc(l.name)}</option>`).join('') + (M.clickPos ? `<option value="c">point cliqué (${M.clickPos.slice(0, 2).map(x => fmt(x, 1)).join(', ')})</option>` : '');
+  $('#musEar').value = [...$('#musEar').options].some(o => o.value === cur) ? cur : '';
+}
+$('#musEar').onchange = () => { if (M.ctx) loadIr(); };
+$('#musIn').onchange = async ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  M.ctx = M.ctx || new AudioContext();
+  $('#musInfo').textContent = 'décodage…';
+  try {
+    M.buf = await M.ctx.decodeAudioData(await f.arrayBuffer());
+    // niveau moyen du morceau (mono)
+    let e = 0, n = 0;
+    for (let c = 0; c < M.buf.numberOfChannels; c++) { const d = M.buf.getChannelData(c); for (let i = 0; i < d.length; i += 4) { e += d[i] * d[i]; n++; } }
+    M.rms = Math.sqrt(e / n) || 1e-4; M.off = 0; M.name = f.name;
+    $('#musPlay').disabled = false;
+    $('#musInfo').textContent = `${f.name} · ${fmt(M.buf.duration / 60, 0)} min ${fmt(M.buf.duration % 60, 0)} s`;
+    musRefreshEar();
+  } catch (err) { $('#musInfo').textContent = 'Format non lu par le navigateur : ' + err.message; }
+};
+function musStop() {
+  if (!M.playing) return;
+  M.off += M.ctx.currentTime - M.t0; M.src.onended = null; M.src.stop(); M.src.disconnect(); M.src = null; M.playing = false;
+  $('#musPlay').textContent = '▶ Lecture';
+  if (T.anim === M.anim) { T.anim = null; addMapMesh(); }
+}
+$('#musPlay').onclick = async () => {
+  if (M.playing) { musStop(); return; }
+  if (!S.map) await calcMap();
+  if (!S.map?.outputs?.length) { toast("La carte n'a pas de contribution par sortie : recalcule-la."); return; }
+  await M.ctx.resume();
+  buildAnalysers();
+  M.src = M.ctx.createBufferSource(); M.src.buffer = M.buf;
+  M.an.forEach(a => M.src.connect(a.input));
+  if ($('#musEar').value && !M.ir) await loadIr(); else wireOutput();
+  if (M.off >= M.buf.duration) M.off = 0;
+  M.src.start(0, M.off); M.t0 = M.ctx.currentTime; M.playing = true;
+  M.src.onended = () => { M.off = 0; musStop(); };
+  $('#musPlay').textContent = '⏸ Pause';
+  startMusicMap();
+};
+function startMusicMap() {
+  T.anim?.stop();
+  const m = S.map, nc = m.nx * m.ny;
+  const maps = M.an.map(a => { const o = m.outputs.find(o => o.id === a.id); if (!o) return null; const d = b64i16(o.spl), e = new Float32Array(nc); for (let i = 0; i < nc; i++) e[i] = d[i] === -32768 ? 0 : Math.pow(10, d[i] / 100); return e; });
+  // échelle de couleurs fixe : carte moyenne (somme des sorties) + 6 dB de marge pour les pics
+  let mx = -1e9; for (let i = 0; i < nc; i++) { let e = 0; maps.forEach(mp => { if (mp) e += mp[i]; }); if (e > 0) mx = Math.max(mx, 10 * Math.log10(e)); }
+  const range = +$('#mapRange').value, hi = mx + 6, lo = hi - range;
+  const data = new Uint8Array(nc * 4);
+  const tex = new THREE.DataTexture(data, m.nx, m.ny, THREE.RGBAFormat); tex.magFilter = THREE.LinearFilter;
+  if (T.mapMesh) T.group.remove(T.mapMesh);
+  T.mapMesh = new THREE.Mesh(new THREE.PlaneGeometry(m.nx * m.step, m.ny * m.step), new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide }));
+  T.mapMesh.position.set(m.nx * m.step / 2, m.ny * m.step / 2, m.z); T.group.add(T.mapMesh);
+  let lbl = $('#colorbarLbl'); if (lbl) lbl.innerHTML = `<span>${lo.toFixed(0)} dB</span><span>${(lo + range / 2).toFixed(0)}</span><span>${hi.toFixed(0)} dB SPL</span>`;
+  let last = performance.now();
+  M.anim = {
+    stop() { if (T.anim === M.anim) T.anim = null; },
+    tick() {
+      const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+      const vol = +$('#musVol').value;
+      const g = M.an.map((a, j) => {
+        a.an.getFloatTimeDomainData(a.buf);
+        let e = 0; for (const x of a.buf) e += x * x;
+        const db = 10 * Math.log10(e / a.buf.length / (M.rms * M.rms * a.frac) + 1e-9) + vol;
+        // attaque 20 ms, retombée 250 ms
+        const tau = db > a.lvl ? 0.02 : 0.25; a.lvl += (db - a.lvl) * (1 - Math.exp(-dt / tau));
+        return maps[j] ? Math.pow(10, a.lvl / 10) : 0;
+      });
+      let peak = -1e9;
+      for (let i = 0; i < nc; i++) {
+        let e = 0; for (let j = 0; j < g.length; j++) if (g[j]) e += g[j] * maps[j][i];
+        if (e <= 0) { data[i * 4 + 3] = 0; continue; }
+        const L = 10 * Math.log10(e); if (L > peak) peak = L;
+        const c = turbo((L - lo) / range); data[i * 4] = c[0]; data[i * 4 + 1] = c[1]; data[i * 4 + 2] = c[2]; data[i * 4 + 3] = 230;
+      }
+      tex.needsUpdate = true;
+      $('#musLevel').innerHTML = M.an.map(a => `<span style="color:${a.color}">${esc(a.name)} ${fmt(a.lvl, 0)} dB</span>`).join(' · ') + ` · <b>max piste ${fmt(peak, 0)} dB SPL</b>`;
+    },
+  };
+  T.anim = M.anim;
+}
+
 async function refreshFdtd() {
   if (!S.pid) return;
   const r = await api(`/projects/${S.pid}/fdtd`);
