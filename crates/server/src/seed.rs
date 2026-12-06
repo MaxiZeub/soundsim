@@ -146,6 +146,8 @@ pub fn dub_project() -> Project {
         freq: FreqGrid::new(20.0, 20000.0, 24),
         fdtd: FdtdOptions { enabled: true, fmax: 250.0, ppw: 10.0, duration: 0.25, cabinets_as_obstacles: true, snapshots: 80 },
         obstacles: Vec::<Obstacle>::new(),
+        // public debout devant le système (1,5 pers./m²)
+        audience: vec![Crowd { name: "Public".into(), zone: Some([4.0, 5.0, 16.0, 22.0]), density: 1.5, positions: vec![], height: 1.75, absorption: 0.5 }],
     }
 }
 
@@ -156,6 +158,7 @@ pub fn room_project() -> Project {
     for s in p.sources.iter_mut() {
         s.position[1] = 1.0;
     }
+    p.audience = vec![Crowd { name: "Public".into(), zone: Some([2.0, 3.5, 18.0, 11.0]), density: 2.0, positions: vec![], height: 1.75, absorption: 0.5 }];
     p.listeners = vec![
         Listener { name: "Devant (4 m)".into(), position: [10.0, 5.0, 1.6] },
         Listener { name: "Centre".into(), position: [10.0, 7.0, 1.6] },

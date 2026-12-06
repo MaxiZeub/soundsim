@@ -444,6 +444,15 @@ function renderEnv() {
   </div>
   <p>Coller contre : <button data-wall="front">mur avant</button> <button data-wall="back">mur arrière</button> <button data-wall="left">mur gauche</button> <button data-wall="right">mur droit</button> <button data-wall="center">centrer</button>
   <span class="muted small">· Dans « Carte 3D », tu peux aussi glisser les caissons à la souris.</span></p>
+  <h3>Public</h3>
+  <p class="muted small">Zones remplies (grille légèrement irrégulière) ou personnes placées une à une (<b>Ctrl + clic</b> sur la carte 3D). Calcul 3D : chaque personne est un bloc absorbant 40 × 25 cm jusqu'aux épaules. Hautes fréquences : atténuation du son rasant au-dessus des têtes (≈ 0,15 dB/m au-dessus de 1 kHz, estimé) et sol de salle plus absorbant.</p>
+  <table>${(p.audience || []).map((c, i) => `<tr><td><input data-cr="${i}" data-k="name" value="${esc(c.name || '')}" style="width:90px"></td>
+    ${c.zone ? ['x0', 'y0', 'x1', 'y1'].map((l, j) => `<td>${l}<input type="number" step="0.5" data-cr="${i}" data-z="${j}" value="${c.zone[j]}" style="width:56px"></td>`).join('') : '<td colspan="4" class="muted small">personnes placées</td>'}
+    <td>pers./m²<input type="number" step="0.5" min="0.1" max="6" data-cr="${i}" data-k="density" value="${c.density}" style="width:52px" ${c.zone ? '' : 'disabled'}></td>
+    <td>taille m<input type="number" step="0.05" data-cr="${i}" data-k="height" value="${c.height}" style="width:52px"></td>
+    <td>absorption<input type="number" step="0.05" min="0" max="1" data-cr="${i}" data-k="absorption" value="${c.absorption}" style="width:52px"></td>
+    <td class="small muted">${crowdPeople(c).length} pers.</td><td><button data-crdel="${i}">✕</button></td></tr>`).join('')}</table>
+  <button id="addCrowd">Ajouter une zone de public</button>
   <h3>Carte et calcul 3D</h3><div class="grid">
     <label>Hauteur d'écoute <span class="unit">m</span><input type="number" step="0.1" data-p="map_height" value="${p.map_height}"></label>
     <label>Pas de la carte <span class="unit">m</span><input type="number" step="0.05" data-p="map_step" value="${p.map_step}"></label>
@@ -470,6 +479,20 @@ function renderEnv() {
     setSysPose(p, v.x, v.y, v.az); afterMove();
   });
   $('#sysGap').onchange = e => S.sysGap = +e.target.value;
+  p.audience = p.audience || [];
+  $$('[data-cr]', el).forEach(i => i.onchange = () => {
+    const c = p.audience[+i.dataset.cr];
+    if (i.dataset.z) c.zone[+i.dataset.z] = +i.value; else c[i.dataset.k] = i.dataset.k === 'name' ? i.value : +i.value;
+    renderEnv(); markDirty(); build3dScene();
+  });
+  $$('[data-crdel]', el).forEach(b => b.onclick = () => { p.audience.splice(+b.dataset.crdel, 1); renderEnv(); markDirty(); build3dScene(); });
+  $('#addCrowd').onclick = () => {
+    const [X, Y] = e.size, ps = sysPose(p);
+    // devant le système (orientation 0°) : de 3 m devant les caissons jusqu'à 2 m du fond
+    const y0 = Math.min(Y - 3, ps.y + 3), zone = [Math.max(1, X * 0.15), y0, Math.min(X - 1, X * 0.85), Math.max(y0 + 2, Y - 2)].map(v => Math.round(v * 2) / 2);
+    p.audience.push({ name: 'Public ' + (p.audience.length + 1), zone, density: 2, positions: [], height: 1.75, absorption: 0.5 });
+    renderEnv(); markDirty(); build3dScene();
+  };
   $$('[data-wall]', el).forEach(b => b.onclick = () => { placeAgainst(p, b.dataset.wall, S.sysGap ?? 0.5); afterMove(); });
   $$('[data-sz]', el).forEach(i => i.onchange = ch(t => e.size[+t.dataset.sz] = +t.value));
   $$('[data-ev]', el).forEach(i => i.onchange = ch(t => e[t.dataset.ev] = +t.value));
@@ -484,6 +507,37 @@ function renderEnv() {
   $$('[data-ob]', el).forEach(i => i.onchange = ch(t => cub[+t.dataset.ob][t.dataset.m][+t.dataset.j] = +t.value));
   $$('[data-obdel]', el).forEach(b => b.onclick = () => { p.obstacles.splice(p.obstacles.indexOf(cub[+b.dataset.obdel]), 1); renderEnv(); markDirty(); build3dScene(); });
   $('#addOb').onclick = () => { p.obstacles.push({ kind: 'cuboid', min: [1, 1, 0], max: [3, 2, 1], material: 0 }); renderEnv(); markDirty(); build3dScene(); };
+}
+
+// ---------------- public ----------------
+const U64 = (1n << 64n) - 1n;
+function crowdPeople(c) {
+  const v = (c.positions || []).map(q => [...q]);
+  if (c.zone) {
+    const [x0, y0, x1, y1] = c.zone, xa = Math.min(x0, x1), xb = Math.max(x0, x1), ya = Math.min(y0, y1), yb = Math.max(y0, y1);
+    const d = Math.min(6, Math.max(0.05, c.density)), sp = 1 / Math.sqrt(d);
+    const nx = Math.max(1, Math.floor((xb - xa) / sp)), ny = Math.max(1, Math.floor((yb - ya) / sp));
+    const ox = xa + (xb - xa - (nx - 1) * sp) / 2, oy = ya + (yb - ya - (ny - 1) * sp) / 2;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const h = (((BigInt(i) * 73856093n) & U64) ^ ((BigInt(j) * 19349663n) & U64)) * 0x9E3779B97F4A7C15n & U64;
+      const jx = Number((h >> 11n) % 1000n) / 1000 - 0.5, jy = Number((h >> 31n) % 1000n) / 1000 - 0.5;
+      v.push([ox + i * sp + jx * sp * 0.5, oy + j * sp + jy * sp * 0.5]);
+    }
+  }
+  return v;
+}
+function addCrowdMeshes() {
+  const p = S.project, all = (p.audience || []).flatMap(c => crowdPeople(c).map(q => [q, c.height || 1.75]));
+  if (!all.length) return;
+  const body = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.17, 0.2, 1, 10), new THREE.MeshStandardMaterial({ color: 0x7d8796 }), all.length);
+  const head = new THREE.InstancedMesh(new THREE.SphereGeometry(0.11, 10, 8), new THREE.MeshStandardMaterial({ color: 0x9aa4b2 }), all.length);
+  const m = new THREE.Matrix4(), rot = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+  all.forEach(([q, h], i) => {
+    const hb = h * 0.83;
+    m.makeScale(1, hb, 1).premultiply(rot).setPosition(q[0], q[1], hb / 2); body.setMatrixAt(i, m);
+    m.makeTranslation(q[0], q[1], h - 0.11); head.setMatrixAt(i, m);
+  });
+  T.group.add(body, head);
 }
 
 // ---------------- placement du sound system ----------------
@@ -520,7 +574,7 @@ function renderPlaceBox() {
   const el = $('#placeBox'); if (!el || !S.project) return;
   const p = S.project, ps = sysPose(p), sel = T.sel != null ? p.sources[T.sel] : null;
   el.innerHTML = `<h3>Placement</h3>
-    <p class="muted small">Glisse un caisson pour le déplacer, <b>Maj + glisser</b> (ou la case ci-dessous) pour déplacer tout le système. Les points d'écoute (sphères blanches) se déplacent aussi.</p>
+    <p class="muted small">Glisse un caisson pour le déplacer, <b>Maj + glisser</b> (ou la case ci-dessous) pour déplacer tout le système. Les points d'écoute (sphères blanches) se déplacent aussi. <b>Ctrl + clic</b> ajoute une personne au public.</p>
     <p class="small"><label style="display:inline"><input type="checkbox" id="dragAll" style="width:auto" ${T.dragAll ? "checked" : ""}> déplacer tout le système</label></p>
     <p class="small">Système : x ${fmt(ps.x, 2)} m · y ${fmt(ps.y, 2)} m · orientation ${ps.az}°
     <br><button data-rot="-15">⟲ 15°</button> <button data-rot="15">⟳ 15°</button> <button data-rot="180">↻ 180°</button></p>
@@ -568,6 +622,17 @@ function setupDrag() {
   let drag = null;
   dom.addEventListener('pointerdown', ev => {
     if (!S.project || ev.button !== 0) return;
+    if (ev.ctrlKey || ev.metaKey) {
+      const pt = hitPlane(ev, 0);
+      if (pt) {
+        const p = S.project; p.audience = p.audience || [];
+        let c = p.audience.find(c => !c.zone);
+        if (!c) { c = { name: 'Personnes placées', zone: null, density: 2, positions: [], height: 1.75, absorption: 0.5 }; p.audience.push(c); }
+        c.positions.push([+pt.x.toFixed(2), +pt.y.toFixed(2)]);
+        markDirty(); build3dScene();
+      }
+      ev.preventDefault(); return;
+    }
     if (ev.altKey) {
       const pt = hitPlane(ev, S.project.map_height);
       if (pt) { M.clickPos = [+pt.x.toFixed(2), +pt.y.toFixed(2), S.project.map_height]; musRefreshEar(); $('#musEar').value = 'c'; if (M.ctx) loadIr(); }
@@ -636,6 +701,7 @@ function build3dScene(resetCam) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(...s), new THREE.MeshStandardMaterial({ color: 0x6e7681 }));
     m.position.set(...[0, 1, 2].map(j => (o.max[j] + o.min[j]) / 2)); T.group.add(m);
   });
+  addCrowdMeshes();
   p.listeners.forEach((l, i) => {
     const m = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 12), new THREE.MeshStandardMaterial({ color: 0xffffff }));
     m.position.set(...l.position); m.userData = { kind: 'lis', i }; T.group.add(m);

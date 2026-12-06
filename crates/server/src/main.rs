@@ -136,7 +136,7 @@ fn fingerprint(p: &Project) -> String {
             json!([s.id, s.position, s.azimuth_deg, c.map(|c| (c.size, c.stl.clone()))])
         })
         .collect();
-    let v = json!([geo, p.environment, p.fdtd, p.obstacles, p.map_height, p.listeners.iter().map(|l| l.position).collect::<Vec<_>>()]);
+    let v = json!([geo, p.environment, p.fdtd, p.obstacles, p.audience, p.map_height, p.listeners.iter().map(|l| l.position).collect::<Vec<_>>()]);
     format!("{:x}", fxhash(v.to_string().as_bytes()))
 }
 fn fxhash(b: &[u8]) -> u64 {

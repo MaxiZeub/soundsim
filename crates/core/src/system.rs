@@ -175,6 +175,97 @@ pub struct Project {
     /// obstacles supplémentaires (scène, bar, murs...)
     #[serde(default)]
     pub obstacles: Vec<Obstacle>,
+    /// public : zones remplies et personnes placées une à une
+    #[serde(default)]
+    pub audience: Vec<Crowd>,
+}
+
+/// Public. Une zone rectangulaire remplie à une densité donnée (grille légèrement aléatoire,
+/// reproductible), ou des personnes placées une à une (`positions`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Crowd {
+    #[serde(default)]
+    pub name: String,
+    /// [x0, y0, x1, y1] (m) ; None = seulement les positions
+    #[serde(default)]
+    pub zone: Option<[f64; 4]>,
+    /// personnes / m² (concert debout : 2 à 4)
+    #[serde(default = "dens2")]
+    pub density: f64,
+    #[serde(default)]
+    pub positions: Vec<[f64; 2]>,
+    /// taille (m)
+    #[serde(default = "h175")]
+    pub height: f64,
+    /// absorption moyenne d'un corps habillé (0–1) pour le calcul 3D
+    #[serde(default = "a05")]
+    pub absorption: f64,
+}
+fn dens2() -> f64 {
+    2.0
+}
+fn h175() -> f64 {
+    1.75
+}
+fn a05() -> f64 {
+    0.5
+}
+
+impl Crowd {
+    /// Positions (x, y) des personnes.
+    pub fn people(&self) -> Vec<[f64; 2]> {
+        let mut v = self.positions.clone();
+        if let Some([x0, y0, x1, y1]) = self.zone {
+            let (xa, xb, ya, yb) = (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1));
+            let d = self.density.clamp(0.05, 6.0);
+            let sp = 1.0 / d.sqrt();
+            let nx = ((xb - xa) / sp).floor().max(1.0) as usize;
+            let ny = ((yb - ya) / sp).floor().max(1.0) as usize;
+            let (ox, oy) = (xa + (xb - xa - (nx - 1) as f64 * sp) / 2.0, ya + (yb - ya - (ny - 1) as f64 * sp) / 2.0);
+            for j in 0..ny {
+                for i in 0..nx {
+                    // gigue reproductible ±25 % du pas
+                    let h = ((i as u64).wrapping_mul(73856093) ^ (j as u64).wrapping_mul(19349663)).wrapping_mul(0x9E3779B97F4A7C15);
+                    let jx = ((h >> 11) % 1000) as f64 / 1000.0 - 0.5;
+                    let jy = ((h >> 31) % 1000) as f64 / 1000.0 - 0.5;
+                    v.push([ox + i as f64 * sp + jx * sp * 0.5, oy + j as f64 * sp + jy * sp * 0.5]);
+                }
+            }
+        }
+        v
+    }
+}
+
+/// Atténuation en excès du son rasant au-dessus d'un public debout (dB/m parcouru sous la hauteur
+/// des têtes dans une zone de public). Ordres de grandeur de la littérature (effet « seat dip » /
+/// public), ESTIMÉS : quasi nul sous 125 Hz, ≈ 0,15 dB/m au-dessus de 1 kHz.
+pub fn crowd_db_per_m(f: f64) -> f64 {
+    let t = ((f / 125.0).log2() / 3.0).clamp(0.0, 1.0); // 125 Hz → 0, 1 kHz → 1
+    0.15 * t * t * (3.0 - 2.0 * t)
+}
+
+/// Longueur (m) du trajet a → b qui traverse une zone de public sous la hauteur des têtes.
+pub fn crowd_path(p: &Project, a: [f64; 3], b: [f64; 3]) -> f64 {
+    if p.audience.is_empty() {
+        return 0.0;
+    }
+    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+    let n = 32;
+    let mut l = 0.0;
+    for k in 0..n {
+        let t = (k as f64 + 0.5) / n as f64;
+        let q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+        if p.audience.iter().any(|c| {
+            q[2] < c.height
+                && match c.zone {
+                    Some([x0, y0, x1, y1]) => q[0] >= x0.min(x1) && q[0] <= x0.max(x1) && q[1] >= y0.min(y1) && q[1] <= y0.max(y1),
+                    None => c.positions.iter().any(|pp| (pp[0] - q[0]).powi(2) + (pp[1] - q[1]).powi(2) < 0.09),
+                }
+        }) {
+            l += len / n as f64;
+        }
+    }
+    l
 }
 
 /// Réponse d'un caisson, avec erreurs lisibles.
@@ -218,7 +309,15 @@ pub fn prepare(p: &Project, freqs: &[f64]) -> Result<Vec<Prepared>, String> {
         let dir = Directive { radius, axis: aim_vector(s.azimuth_deg, s.elevation_deg), floor_db: -20.0 };
         let ims = match &p.environment {
             Environment::Outdoor { ground_absorption, .. } => ground_images(s.position, *ground_absorption),
-            Environment::Room { size, absorption, ism_order, .. } => images(&RoomBox { size: *size, absorption: *absorption }, s.position, *ism_order),
+            Environment::Room { size, absorption, ism_order, .. } => {
+                let mut ab = *absorption;
+                let frac = p.audience_floor_fraction();
+                if frac > 0.0 {
+                    let a_pub = p.audience.iter().map(|c| c.absorption).fold(0.0, f64::max);
+                    ab[4] = Some(ab[4].unwrap_or(0.0) * (1.0 - frac) + a_pub * frac);
+                }
+                images(&RoomBox { size: *size, absorption: ab }, s.position, *ism_order)
+            }
         };
         out.push(Prepared { id: s.id.clone(), name: s.name.clone(), a, dir, images: ims, position: s.position, output: s.output_id.clone().filter(|_| outp.is_some()).unwrap_or_default() });
     }
@@ -281,7 +380,13 @@ pub struct PointResult {
 }
 
 fn h_source(p: &Project, s: &Prepared, fd: Option<&FdtdSet>, pos: [f64; 3], li: Option<usize>, f: f64, atm: &Atmos) -> C64 {
-    let ha = transfer(&s.images, pos, f, &s.dir, atm);
+    let mut ha = transfer(&s.images, pos, f, &s.dir, atm);
+    if !p.audience.is_empty() {
+        let l = crowd_path(p, s.position, pos);
+        if l > 0.0 {
+            ha *= 10f64.powf(-crowd_db_per_m(f) * l / 20.0);
+        }
+    }
     if let Some(r) = fd.and_then(|m| m.get(&s.id)) {
         let w = fdtd_weight(f, p.fdtd.fmax);
         if w > 0.0 {
@@ -487,6 +592,17 @@ pub fn fdtd_scene(p: &Project, meshes: &HashMap<String, crate::stl::Mesh>) -> Sc
             }
         }
     }
+    // public : un bloc 40 × 25 cm par personne (corps jusqu'aux épaules ≈ 0,83 × taille :
+    // le plan d'écoute à hauteur d'oreille reste dans l'air), matériau absorbant
+    let people = p.people();
+    if !people.is_empty() {
+        let a = p.audience.iter().map(|c| c.absorption).fold(0.0, f64::max);
+        materials.push(Material { name: "public".into(), absorption: a });
+        let m = materials.len() - 1;
+        for (q, h, _) in people {
+            obstacles.push(Obstacle::Cuboid { min: [q[0] - 0.2, q[1] - 0.125, 0.0], max: [q[0] + 0.2, q[1] + 0.125, h * 0.83], material: m });
+        }
+    }
     Scene { size: p.environment.size(), faces, materials, obstacles }
 }
 
@@ -540,6 +656,15 @@ fn measured_response(c: &crate::curves::Curve, freqs: &[f64], volts: f64, amp: O
 }
 
 impl Project {
+    /// Toutes les personnes (x, y, taille, absorption).
+    pub fn people(&self) -> Vec<([f64; 2], f64, f64)> {
+        self.audience.iter().flat_map(|c| c.people().into_iter().map(move |q| (q, c.height, c.absorption))).collect()
+    }
+    /// Part du sol couverte par le public (≈ 0,25 m² au sol par personne).
+    pub fn audience_floor_fraction(&self) -> f64 {
+        let s = self.environment.size();
+        (self.people().len() as f64 * 0.25 / (s[0] * s[1]).max(1.0)).min(1.0)
+    }
     /// Migration des projets 0.1 : les filtres étaient portés par chaque source.
     /// On crée une sortie par chaîne de filtres distincte et on y branche les sources.
     pub fn migrate(&mut self) {
