@@ -28,7 +28,11 @@
   <section id="tab-systeme" class="tab active">
     <div class="row">
       <div class="card grow">
-        <h3>Sources (voies du processeur)</h3>
+        <h3>Processeur : sorties</h3>
+        <p class="muted small">Chaque sortie a sa chaîne de filtres (passe-haut, passe-bas, égaliseurs), son gain, son délai et sa polarité. Les caissons branchés sur une sortie la suivent.</p>
+        <div class="scroll"><table id="outTable"></table></div>
+        <button id="addOut">Ajouter une sortie</button>
+        <h3>Caissons placés (sources)</h3>
         <div class="scroll"><table id="srcTable"></table></div>
         <button id="addSrc">Ajouter une source</button>
       </div>
@@ -51,6 +55,7 @@
         <div id="colorbar"></div>
         <button id="mapCalc">Recalculer la carte</button>
         <p class="muted" id="mapInfo"></p>
+        <div id="placeBox"></div>
         <h3>Calcul ondulatoire 3D (FDTD)</h3>
         <p class="muted small">Résout l'équation des ondes sur une grille 3D en basses fréquences : interférences, modes de salle, diffraction par les caissons. Au-dessus, sources images.</p>
         <div id="fdtdEst" class="small"></div>

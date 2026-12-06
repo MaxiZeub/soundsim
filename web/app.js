@@ -24,7 +24,7 @@ const S = { pid: null, project: null, library: [], dirty: false, fdtdValid: fals
 $$('nav button').forEach(b => b.onclick = () => {
   $$('nav button').forEach(x => x.classList.toggle('active', x === b));
   $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
-  if (b.dataset.tab === 'vue3d') { initThree(); resize3d(); if (!S.map) calcMap(); refreshFdtd(); }
+  if (b.dataset.tab === 'vue3d') { initThree(); resize3d(); if (!S.map) calcMap(); refreshFdtd(); renderPlaceBox(); }
   if (b.dataset.tab === 'caissons') renderCabs();
   if (b.dataset.tab === 'hp') renderDrivers();
   if (b.dataset.tab === 'env') renderEnv();
@@ -108,7 +108,7 @@ function xoCell(src, k, type) {
 }
 function renderSources() {
   const p = S.project, cabs = p.cabinets;
-  const head = '<tr><th></th><th>Nom</th><th>Caisson</th><th>x</th><th>y</th><th>z (m)</th><th>Azimut°</th><th>Site°</th><th>Passe-haut</th><th>Passe-bas</th><th>Gain dB</th><th>Délai ms</th><th>Inv.</th><th>V</th><th>V ampli max</th><th></th></tr>';
+  const head = '<tr><th></th><th>Nom</th><th>Caisson</th><th>x</th><th>y</th><th>z (m)</th><th>Azimut°</th><th>Site°</th><th>Sortie</th><th>Gain dB</th><th>Délai ms</th><th>Inv.</th><th>V</th><th>V ampli max</th><th></th></tr>';
   const rows = p.sources.map((s, k) => `<tr>
     <td><input type="checkbox" data-k="${k}" data-f="enabled" ${s.enabled ? 'checked' : ''} title="active"></td>
     <td><input data-k="${k}" data-f="name" value="${esc(s.name)}" style="width:170px"></td>
@@ -116,13 +116,14 @@ function renderSources() {
     ${[0, 1, 2].map(i => `<td><input type="number" step="0.05" data-k="${k}" data-pos="${i}" value="${s.position[i]}" style="width:62px"></td>`).join('')}
     <td><input type="number" step="5" data-k="${k}" data-f="azimuth_deg" value="${s.azimuth_deg}" style="width:55px"></td>
     <td><input type="number" step="5" data-k="${k}" data-f="elevation_deg" value="${s.elevation_deg}" style="width:55px"></td>
-    <td>${xoCell(s, k, 'highpass')}</td><td>${xoCell(s, k, 'lowpass')}</td>
+    <td><select data-k="${k}" data-f="output_id"><option value="">— directe —</option>${(p.outputs || []).map(o => `<option value="${o.id}" ${o.id === s.output_id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>${s.filters?.length ? ` <span class="pill" title="égalisation propre à ce caisson">+${s.filters.length} filtre(s)</span>` : ''}</td>
     <td><input type="number" step="0.5" data-k="${k}" data-f="gain_db" value="${s.gain_db}" style="width:58px"></td>
     <td><input type="number" step="0.1" data-k="${k}" data-f="delay_ms" value="${s.delay_ms}" style="width:58px"></td>
     <td><input type="checkbox" data-k="${k}" data-f="invert" ${s.invert ? 'checked' : ''}></td>
     <td><input type="number" step="0.1" data-k="${k}" data-f="volts" value="${s.volts}" style="width:58px"></td>
     <td><input type="number" step="1" data-k="${k}" data-f="amp_vmax" value="${s.amp_vmax ?? ''}" style="width:58px"></td>
     <td><button data-del="${k}" title="supprimer">✕</button></td></tr>`).join('');
+  renderOutputs();
   $('#srcTable').innerHTML = head + rows;
   $$('#srcTable input, #srcTable select').forEach(el => el.onchange = () => {
     const s = p.sources[+el.dataset.k];
@@ -135,15 +136,67 @@ function renderSources() {
       const f = el.dataset.f;
       if (el.type === 'checkbox') s[f] = el.checked;
       else if (el.type === 'number') s[f] = el.value === '' ? (f === 'amp_vmax' ? null : 0) : +el.value;
-      else s[f] = el.value;
+      else s[f] = f === 'output_id' ? (el.value || null) : el.value;
     }
     markDirty(); build3dScene();
   });
   $$('#srcTable [data-del]').forEach(b => b.onclick = () => { p.sources.splice(+b.dataset.del, 1); renderSources(); markDirty(); build3dScene(); });
 }
+// ---------------- processeur : sorties ----------------
+const PEQ_TYPES = { peq: 'PEQ', low_shelf: 'Plateau grave', high_shelf: 'Plateau aigu', allpass: 'Passe-tout' };
+function renderOutputs() {
+  const p = S.project; p.outputs = p.outputs || [];
+  const head = '<tr><th>Nom</th><th>Couleur</th><th>Passe-haut</th><th>Passe-bas</th><th>Égaliseurs</th><th>Gain dB</th><th>Délai ms</th><th>Inv.</th><th>Muet</th><th>Caissons</th><th></th></tr>';
+  const rows = p.outputs.map((o, k) => {
+    const eqs = o.filters.map((f, j) => ({ f, j })).filter(({ f }) => PEQ_TYPES[f.type]);
+    return `<tr>
+    <td><input data-k="${k}" data-f="name" value="${esc(o.name)}" style="width:120px"></td>
+    <td><input type="color" data-k="${k}" data-f="color" value="${o.color || '#ff8a3d'}" style="width:36px;padding:0"></td>
+    <td>${xoCell(o, k, 'highpass')}</td><td>${xoCell(o, k, 'lowpass')}</td>
+    <td class="small">${eqs.map(({ f, j }) => `<span class="eq"><select data-k="${k}" data-eq="${j}" data-p="type">${Object.entries(PEQ_TYPES).map(([v, l]) => `<option value="${v}" ${f.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select><input type="number" data-k="${k}" data-eq="${j}" data-p="fc" value="${f.fc ?? f.f ?? ''}" title="Hz" style="width:58px">${f.type === 'allpass' ? '' : `<input type="number" step="0.5" data-k="${k}" data-eq="${j}" data-p="gain_db" value="${f.gain_db ?? 0}" title="dB" style="width:48px">`}<input type="number" step="0.1" data-k="${k}" data-eq="${j}" data-p="q" value="${f.q ?? 0.7}" title="Q" style="width:44px"><button data-k="${k}" data-eqdel="${j}">✕</button></span>`).join('<br>')} <button data-eqadd="${k}" title="ajouter un égaliseur">+ EQ</button></td>
+    <td><input type="number" step="0.5" data-k="${k}" data-f="gain_db" value="${o.gain_db}" style="width:58px"></td>
+    <td><input type="number" step="0.1" data-k="${k}" data-f="delay_ms" value="${o.delay_ms}" style="width:58px"></td>
+    <td><input type="checkbox" data-k="${k}" data-f="invert" ${o.invert ? 'checked' : ''}></td>
+    <td><input type="checkbox" data-k="${k}" data-f="mute" ${o.mute ? 'checked' : ''}></td>
+    <td class="small muted">${p.sources.filter(s => s.output_id === o.id).map(s => esc(s.name)).join(', ') || '—'}</td>
+    <td><button data-odel="${k}" title="supprimer">✕</button></td></tr>`;
+  }).join('');
+  $('#outTable').innerHTML = head + rows;
+  const T_ = $('#outTable');
+  $$('input, select', T_).forEach(el => el.onchange = () => {
+    const o = p.outputs[+el.dataset.k];
+    if (el.dataset.x) {
+      const row = $$(`[data-k="${el.dataset.k}"][data-x="${el.dataset.x}"]`, T_);
+      const v = Object.fromEntries(row.map(r => [r.dataset.p, r.value]));
+      setXo(o, el.dataset.x, v.fc, v.al, v.ord);
+    } else if (el.dataset.eq) {
+      const f = o.filters[+el.dataset.eq], k = el.dataset.p;
+      if (k === 'type') { f.type = el.value; if (el.value === 'allpass') { f.order = 2; delete f.gain_db; } else f.gain_db = f.gain_db ?? 0; renderOutputs(); }
+      else f[k] = +el.value;
+    } else {
+      const f = el.dataset.f;
+      if (el.type === 'checkbox') o[f] = el.checked;
+      else if (el.type === 'number') o[f] = el.value === '' ? 0 : +el.value;
+      else o[f] = el.value;
+    }
+    markDirty();
+  });
+  $$('[data-eqadd]', T_).forEach(b => b.onclick = () => { p.outputs[+b.dataset.eqadd].filters.push({ type: 'peq', fc: 100, gain_db: 0, q: 1 }); renderOutputs(); markDirty(); });
+  $$('[data-eqdel]', T_).forEach(b => b.onclick = () => { p.outputs[+b.dataset.k].filters.splice(+b.dataset.eqdel, 1); renderOutputs(); markDirty(); });
+  $$('[data-odel]', T_).forEach(b => b.onclick = () => {
+    const o = p.outputs[+b.dataset.odel];
+    p.sources.forEach(s => { if (s.output_id === o.id) s.output_id = null; });
+    p.outputs.splice(+b.dataset.odel, 1); renderSources(); markDirty();
+  });
+}
+$('#addOut').onclick = () => {
+  const p = S.project; p.outputs = p.outputs || [];
+  p.outputs.push({ id: 'o' + Date.now().toString(36), name: 'Sortie ' + (p.outputs.length + 1), filters: [], gain_db: 0, delay_ms: 0, invert: false, mute: false, color: COLORS[p.outputs.length % COLORS.length] });
+  renderSources(); markDirty();
+};
 $('#addSrc').onclick = () => {
   const p = S.project, last = p.sources[p.sources.length - 1];
-  p.sources.push({ id: 's' + Date.now().toString(36), name: 'Nouvelle source', cabinet_id: p.cabinets[0]?.id || '', position: last ? [...last.position] : [1, 1, 0.5], azimuth_deg: 0, elevation_deg: 0, volts: 2.83, amp_vmax: null, filters: [], gain_db: 0, delay_ms: 0, invert: false, enabled: true });
+  p.sources.push({ id: 's' + Date.now().toString(36), name: 'Nouvelle source', cabinet_id: p.cabinets[0]?.id || '', position: last ? [...last.position] : [1, 1, 0.5], azimuth_deg: 0, elevation_deg: 0, volts: 2.83, amp_vmax: null, filters: [], output_id: last?.output_id ?? null, gain_db: 0, delay_ms: 0, invert: false, enabled: true });
   renderSources(); markDirty(); build3dScene();
 };
 function renderListenerSel() {
@@ -188,8 +241,8 @@ $('#pdfIn').onchange = async e => {
   try {
     const r = await api('/library/extract', { method: 'POST', body: fd });
     S.drv = { ...r.extraction.driver, id: '', brand: '', model: f.name.replace(/\.pdf$/i, ''), kind: '' };
-    S.drvFound = r.extraction; S.drvText = r.text;
-    toast(`${r.extraction.found.length} paramètres trouvés, ${r.extraction.missing.length} manquants : vérifie avant d'enregistrer`, 6000);
+    S.drvFound = r.extraction; S.drvText = r.text; S.drvDoc = r.doc ? { id: r.doc, pages: r.pages, previews: r.previews, ocr: r.ocr } : null;
+    toast(`${r.extraction.found.length} paramètres trouvés${r.ocr ? ' (OCR)' : ''}, ${r.extraction.missing.length} manquants : vérifie avant d'enregistrer`, 6000);
     renderDrivers();
   } catch (err) { toast('Erreur : ' + err.message, 6000); }
   e.target.value = '';
@@ -212,13 +265,30 @@ async function renderDrvEdit() {
   <label class="file" style="display:inline-block">Courbe d'impédance (.zma)<input type="file" id="zmaIn"></label></p>
   <div id="drvTs" class="small"></div>
   <div id="drvPlot" class="plot small"></div>
-  ${S.drvFound ? `<h3>Extraits trouvés</h3><table>${S.drvFound.found.map(f => `<tr><td>${f.param}</td><td><code>${esc(f.raw)}</code></td></tr>`).join('')}</table>
-    <p class="warn small">Manquants : ${S.drvFound.missing.join(', ') || 'aucun'}</p><details><summary class="muted">Texte du PDF</summary><pre class="ds">${esc(S.drvText)}</pre></details>` : ''}`;
+  ${S.drvFound ? `<h3>Valeurs trouvées</h3>
+    <div class="dsview">
+      <table class="dstab">${S.drvFound.found.map((f, i) => `<tr data-fi="${i}"><td><b>${f.param}</b></td><td><code>${esc(f.raw)}</code>${f.alternatives?.length ? `<br><span class="small muted">autres valeurs : ${f.alternatives.map((a, j) => `<a href="#" data-alt="${i}:${j}">${esc(a.raw)}</a>`).join(' · ')}</span>` : ''}</td></tr>`).join('')}</table>
+      ${S.drvDoc ? `<div class="dspages">${S.drvDoc.previews.map((img, k) => `<div class="dspage" data-page="${k + 1}"><img src="api/datasheets/${S.drvDoc.id}/${img}" alt="page ${k + 1}">${S.drvFound.found.map((f, i) => {
+        if (f.page !== k + 1) return '';
+        const [pw, ph] = S.drvDoc.pages[k] || [595, 842], b = f.bbox;
+        return `<span class="dsbox" data-fi="${i}" title="${esc(f.param + ' : ' + f.raw)}" style="left:${b[0] / pw * 100}%;top:${b[1] / ph * 100}%;width:${(b[2] - b[0]) / pw * 100}%;height:${(b[3] - b[1]) / ph * 100}%"></span>`;
+      }).join('')}</div>`).join('')}</div>` : ''}
+    </div>
+    ${(S.drvFound.checks || []).map(c => `<p class="small ${c.ok ? 'ok' : 'warn'}">${c.ok ? '✓' : '⚠'} ${esc(c.message)}</p>`).join('')}
+    <p class="warn small">Manquants : ${S.drvFound.missing.join(', ') || 'aucun'}</p><details><summary class="muted">Texte lu${S.drvDoc?.ocr ? ' (OCR)' : ''}</summary><pre class="ds">${esc(S.drvText)}</pre></details>` : ''}`;
   const read = () => {
     $$('[data-s]', el).forEach(i => d[i.dataset.s] = i.value);
     DF.forEach(([k, , , f]) => { const v = $(`[data-n="${k}"]`, el).value; d[k] = v === '' ? null : +v / f; });
   };
   $$('input', el).forEach(i => i.onchange = () => { read(); showTs(); });
+  const hl = i => $$('[data-fi]', el).forEach(x => x.classList.toggle('hl', x.dataset.fi === String(i)));
+  $$('[data-fi]', el).forEach(x => { x.onmouseenter = () => hl(x.dataset.fi); x.onclick = () => { hl(x.dataset.fi); $(`.dsbox[data-fi="${x.dataset.fi}"]`, el)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }; });
+  $$('[data-alt]', el).forEach(a => a.onclick = ev => {
+    ev.preventDefault();
+    const [i, j] = a.dataset.alt.split(':').map(Number), f = S.drvFound.found[i], alt = f.alternatives[j];
+    f.alternatives[j] = { value: f.value, raw: f.raw }; f.value = alt.value; f.raw = alt.raw; d[f.param] = alt.value;
+    renderDrvEdit();
+  });
   $('#drvSave').onclick = async () => {
     read();
     const r = await api('/library', { json: d });
@@ -292,6 +362,7 @@ function renderCabEdit() {
   ${e.type === 'tapped_horn' ? segTable('segments_1', e.segments_1, "Section 1 : de la gorge (arrière du HP) jusqu'au point où débouche l'avant du HP") + segTable('segments_2', e.segments_2, "Section 2 : de l'avant du HP jusqu'à la bouche") : ''}
   <p class="small">${c.measured ? `<span class="ok">Réponse imposée par une courbe (${c.measured.freqs.length} points) : le modèle TS est ignoré.</span> <button id="measDel">Retirer la courbe</button>` : ''}
   <label class="file" style="display:inline-block">Remplacer par une courbe mesurée (.frd, REW, 2,83 V / 1 m)<input type="file" id="measIn"></label>
+  <label class="file" style="display:inline-block">Importer la géométrie d'un fichier Hornresp (.txt)<input type="file" id="hrIn" accept=".txt"></label>
   <label class="file" style="display:inline-block">Modèle 3D STL (obstacle pour le calcul 3D)<input type="file" id="stlIn" accept=".stl"></label> ${c.stl ? `<span class="pill">${esc(c.stl)}</span>` : ''}</p>
   <label class="muted small">Notes<input class="w" data-c="notes" value="${esc(c.notes)}"></label>
   <p>Tension <input type="number" id="cabV" value="2.83" step="0.1"> V · ampli max <input type="number" id="cabVmax" placeholder="V RMS"> V <button id="cabSim" class="primary">Simuler</button> <span id="cabInfo" class="small"></span></p>`;
@@ -310,6 +381,16 @@ function renderCabEdit() {
   $$('[data-segadd]', el).forEach(b => b.onclick = () => { const a = e[b.dataset.segadd], l = a[a.length - 1]; a.push({ length: 0.2, s_in: l ? l.s_out : 0.05, s_out: (l ? l.s_out : 0.05) * 2, flare: 'exp' }); renderCabEdit(); upd(); });
   if ($('#measDel')) $('#measDel').onclick = () => { c.measured = null; renderCabEdit(); upd(); };
   $('#measIn').onchange = async ev => { const f = ev.target.files[0]; if (!f) return; try { c.measured = await api('/curve/parse', { method: 'POST', body: await f.text() }); renderCabEdit(); upd(); } catch (err) { toast('Erreur : ' + err.message); } };
+  $('#hrIn').onchange = async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    try {
+      const r = await api('/hornresp/parse', { method: 'POST', body: await f.arrayBuffer() });
+      c.speaker.enclosure = r.enclosure;
+      c.notes = `Géométrie Hornresp « ${r.comment} » (${r.interpretation}). ` + (c.notes || '');
+      toast(`Hornresp : ${r.segments.length} segments, ${r.interpretation}. HP du caisson conservé.`);
+      renderCabEdit(); upd();
+    } catch (err) { toast('Erreur Hornresp : ' + err.message); }
+  };
   $('#stlIn').onchange = async ev => {
     const f = ev.target.files[0]; if (!f) return;
     const fd = new FormData(); fd.append('file', f);
@@ -353,6 +434,16 @@ function renderEnv() {
   </div>
   ${e.type === 'room' ? `<h3>Parois (coefficient d'absorption 0–1, vide = ouverte)</h3><div class="grid">${faces.map((f, i) => `<label>${f}<input type="number" step="0.05" min="0" max="1" data-face="${i}" value="${e.absorption[i] ?? ''}"></label>`).join('')}</div>
   <p class="muted small">Repères : béton/brique 0,02–0,05 · plâtre 0,05–0,1 · bois 0,1–0,15 · public debout 0,3–0,5 · rideaux lourds 0,4–0,6 (moyennes, indépendantes de la fréquence dans cette version).</p>` : '<p class="muted small">Le domaine est la zone simulée ; ses bords sont ouverts (absorbants) sauf le sol.</p>'}
+  <h3>Position du sound system</h3>
+  <p class="muted small">Point de référence : centre des faces avant de tous les caissons. Orientation 0° = le système tire vers le fond (y croissant), 90° = vers la droite (x croissant). La disposition des caissons entre eux est conservée.</p>
+  <div class="grid">
+    <label>x <span class="unit">m</span><input type="number" step="0.1" data-sys="x" value="${fmt(sysPose(p).x, 2)}"></label>
+    <label>y <span class="unit">m</span><input type="number" step="0.1" data-sys="y" value="${fmt(sysPose(p).y, 2)}"></label>
+    <label>Orientation <span class="unit">°</span><input type="number" step="5" data-sys="az" value="${sysPose(p).az}"></label>
+    <label>Écart au mur <span class="unit">m</span><input type="number" step="0.1" id="sysGap" value="${S.sysGap ?? 0.5}"></label>
+  </div>
+  <p>Coller contre : <button data-wall="front">mur avant</button> <button data-wall="back">mur arrière</button> <button data-wall="left">mur gauche</button> <button data-wall="right">mur droit</button> <button data-wall="center">centrer</button>
+  <span class="muted small">· Dans « Carte 3D », tu peux aussi glisser les caissons à la souris.</span></p>
   <h3>Carte et calcul 3D</h3><div class="grid">
     <label>Hauteur d'écoute <span class="unit">m</span><input type="number" step="0.1" data-p="map_height" value="${p.map_height}"></label>
     <label>Pas de la carte <span class="unit">m</span><input type="number" step="0.05" data-p="map_step" value="${p.map_step}"></label>
@@ -374,6 +465,12 @@ function renderEnv() {
     renderEnv(); markDirty(); build3dScene();
   };
   const ch = f => ev => { f(ev.target); markDirty(); build3dScene(); };
+  $$('[data-sys]', el).forEach(i => i.onchange = () => {
+    const v = Object.fromEntries($$('[data-sys]', el).map(x => [x.dataset.sys, +String(x.value).replace(',', '.')]));
+    setSysPose(p, v.x, v.y, v.az); afterMove();
+  });
+  $('#sysGap').onchange = e => S.sysGap = +e.target.value;
+  $$('[data-wall]', el).forEach(b => b.onclick = () => { placeAgainst(p, b.dataset.wall, S.sysGap ?? 0.5); afterMove(); });
   $$('[data-sz]', el).forEach(i => i.onchange = ch(t => e.size[+t.dataset.sz] = +t.value));
   $$('[data-ev]', el).forEach(i => i.onchange = ch(t => e[t.dataset.ev] = +t.value));
   $$('[data-face]', el).forEach(i => i.onchange = ch(t => e.absorption[+t.dataset.face] = t.value === '' ? null : +t.value));
@@ -389,8 +486,54 @@ function renderEnv() {
   $('#addOb').onclick = () => { p.obstacles.push({ kind: 'cuboid', min: [1, 1, 0], max: [3, 2, 1], material: 0 }); renderEnv(); markDirty(); build3dScene(); };
 }
 
+// ---------------- placement du sound system ----------------
+// Le « système » = toutes les sources. Position = centre des faces avant, orientation = azimut commun.
+function sysPose(p) {
+  const src = p.sources.filter(s => s.enabled).length ? p.sources.filter(s => s.enabled) : p.sources;
+  if (!src.length) return { x: 0, y: 0, az: 0 };
+  return { x: src.reduce((a, s) => a + s.position[0], 0) / src.length, y: src.reduce((a, s) => a + s.position[1], 0) / src.length, az: src[0].azimuth_deg || 0 };
+}
+function moveSources(list, dx, dy) { list.forEach(s => { s.position[0] = +(s.position[0] + dx).toFixed(3); s.position[1] = +(s.position[1] + dy).toFixed(3); }); }
+function rotateSources(list, deg, cx, cy) {
+  const t = deg * Math.PI / 180, c = Math.cos(t), sn = Math.sin(t);
+  list.forEach(s => {
+    const dx = s.position[0] - cx, dy = s.position[1] - cy;
+    s.position[0] = +(cx + dx * c + dy * sn).toFixed(3); s.position[1] = +(cy - dx * sn + dy * c).toFixed(3);
+    s.azimuth_deg = Math.round(((s.azimuth_deg + deg + 540) % 360) - 180);
+  });
+}
+function setSysPose(p, x, y, az) {
+  const cur = sysPose(p);
+  if (az != null && az !== cur.az) rotateSources(p.sources, az - cur.az, cur.x, cur.y);
+  const now = sysPose(p);
+  moveSources(p.sources, x - now.x, y - now.y);
+}
+// profondeur max des caissons (pour coller le système contre un mur)
+const sysDepth = p => Math.max(0.3, ...p.sources.map(s => p.cabinets.find(c => c.id === s.cabinet_id)?.size[1] || 0));
+function placeAgainst(p, wall, gap) {
+  const [X, Y] = p.environment.size, d = sysDepth(p) + gap;
+  const pose = { front: [X / 2, d, 0], back: [X / 2, Y - d, 180], left: [d, Y / 2, 90], right: [X - d, Y / 2, -90], center: [X / 2, Y / 2, null] }[wall];
+  setSysPose(p, ...pose);
+}
+function afterMove() { markDirty(); renderSources(); if ($('#tab-env')?.classList.contains('active')) renderEnv(); build3dScene(); renderPlaceBox(); }
+function renderPlaceBox() {
+  const el = $('#placeBox'); if (!el || !S.project) return;
+  const p = S.project, ps = sysPose(p), sel = T.sel != null ? p.sources[T.sel] : null;
+  el.innerHTML = `<h3>Placement</h3>
+    <p class="muted small">Glisse un caisson pour le déplacer, <b>Maj + glisser</b> (ou la case ci-dessous) pour déplacer tout le système. Les points d'écoute (sphères blanches) se déplacent aussi.</p>
+    <p class="small"><label style="display:inline"><input type="checkbox" id="dragAll" style="width:auto" ${T.dragAll ? "checked" : ""}> déplacer tout le système</label></p>
+    <p class="small">Système : x ${fmt(ps.x, 2)} m · y ${fmt(ps.y, 2)} m · orientation ${ps.az}°
+    <br><button data-rot="-15">⟲ 15°</button> <button data-rot="15">⟳ 15°</button> <button data-rot="180">↻ 180°</button></p>
+    ${sel ? `<p class="small">Sélection : <b>${esc(sel.name)}</b> — x ${fmt(sel.position[0], 2)} · y ${fmt(sel.position[1], 2)} · azimut ${sel.azimuth_deg}°
+      <br><button data-srot="-15">⟲ 15°</button> <button data-srot="15">⟳ 15°</button></p>` : ''}`;
+  $('#dragAll').onchange = e => T.dragAll = e.target.checked;
+  $$('[data-rot]', el).forEach(b => b.onclick = () => { const c = sysPose(p); rotateSources(p.sources, +b.dataset.rot, c.x, c.y); afterMove(); });
+  $$('[data-srot]', el).forEach(b => b.onclick = () => { sel.azimuth_deg = Math.round(((sel.azimuth_deg + +b.dataset.srot + 540) % 360) - 180); afterMove(); });
+}
+
 // ---------------- vue 3D ----------------
 const T = {};
+window.__ss = { S, T };
 function initThree() {
   if (T.renderer) return;
   const el = $('#three');
@@ -403,10 +546,58 @@ function initThree() {
   T.scene.add(new THREE.AmbientLight(0xffffff, 0.7));
   const dl = new THREE.DirectionalLight(0xffffff, 1.2); dl.position.set(10, -20, 30); T.scene.add(dl);
   T.group = new THREE.Group(); T.scene.add(T.group);
+  setupDrag();
   const loop = () => { requestAnimationFrame(loop); T.anim?.tick(); T.controls.update(); T.renderer.render(T.scene, T.camera); };
   loop();
   window.addEventListener('resize', resize3d);
   build3dScene(true);
+}
+// glisser-déposer des caissons / points d'écoute sur le plan horizontal de l'objet saisi
+function setupDrag() {
+  const dom = T.renderer.domElement, ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const aim = ev => {
+    const r = dom.getBoundingClientRect();
+    ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, T.camera);
+  };
+  const hitPlane = (ev, z) => {
+    aim(ev);
+    const pt = new THREE.Vector3();
+    return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -z), pt) ? pt : null;
+  };
+  let drag = null;
+  dom.addEventListener('pointerdown', ev => {
+    if (!S.project || ev.button !== 0) return;
+    aim(ev);
+    const hit = ray.intersectObjects(T.group.children.filter(o => o.userData.kind), false)[0];
+    if (!hit) return;
+    const { kind, i } = hit.object.userData, p = S.project;
+    const z = kind === 'src' ? p.sources[i].position[2] : p.listeners[i].position[2];
+    const start = hitPlane(ev, z); if (!start) return;
+    const all = kind === 'src' && (ev.shiftKey || T.dragAll);
+    if (kind === 'src') T.sel = i;
+    const items = kind === 'lis' ? [p.listeners[i]] : all ? p.sources : [p.sources[i]];
+    drag = { z, last: start, items, moved: false, objs: T.group.children.filter(o => o.userData.kind === kind && (kind === 'lis' ? o.userData.i === i : all || o.userData.i === i)) };
+    T.controls.enabled = false; dom.setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+  });
+  dom.addEventListener('pointermove', ev => {
+    if (!drag) return;
+    const pt = hitPlane(ev, drag.z); if (!pt) return;
+    const dx = pt.x - drag.last.x, dy = pt.y - drag.last.y;
+    const [X, Y] = S.project.environment.size;
+    drag.items.forEach(it => { it.position[0] = Math.min(X, Math.max(0, it.position[0] + dx)); it.position[1] = Math.min(Y, Math.max(0, it.position[1] + dy)); });
+    drag.objs.forEach(o => { o.position.x += dx; o.position.y += dy; });
+    drag.last = pt; drag.moved = true;
+  });
+  const end = () => {
+    if (!drag) return;
+    // pas de 5 cm
+    drag.items.forEach(it => { it.position[0] = Math.round(it.position[0] * 20) / 20; it.position[1] = Math.round(it.position[1] * 20) / 20; });
+    const moved = drag.moved; drag = null; T.controls.enabled = true;
+    if (moved) { afterMove(); renderListenerSel(); } else { build3dScene(); renderPlaceBox(); }
+  };
+  dom.addEventListener('pointerup', end); dom.addEventListener('pointercancel', end);
 }
 function resize3d() {
   if (!T.renderer) return;
@@ -431,6 +622,8 @@ function build3dScene(resetCam) {
     const az = s.azimuth_deg * Math.PI / 180;
     m.rotation.z = -az;
     m.position.set(s.position[0] - Math.sin(az) * d / 2, s.position[1] - Math.cos(az) * d / 2, s.position[2]);
+    m.userData = { kind: 'src', i };
+    if (T.sel === i) { m.material.emissive = new THREE.Color(0x555555); }
     T.group.add(m);
   });
   p.obstacles.filter(o => o.kind === 'cuboid').forEach(o => {
@@ -438,9 +631,9 @@ function build3dScene(resetCam) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(...s), new THREE.MeshStandardMaterial({ color: 0x6e7681 }));
     m.position.set(...[0, 1, 2].map(j => (o.max[j] + o.min[j]) / 2)); T.group.add(m);
   });
-  p.listeners.forEach(l => {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 12), new THREE.MeshStandardMaterial({ color: 0xffffff }));
-    m.position.set(...l.position); T.group.add(m);
+  p.listeners.forEach((l, i) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 12), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+    m.position.set(...l.position); m.userData = { kind: 'lis', i }; T.group.add(m);
   });
   if (S.map) addMapMesh();
   if (resetCam || !T.camInit) { T.camera.position.set(X / 2 + X * 0.2, -Y * 0.6, Math.max(X, Y) * 0.7); T.controls.target.set(X / 2, Y / 2, 0); T.camInit = true; }

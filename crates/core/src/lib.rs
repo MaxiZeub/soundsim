@@ -9,7 +9,9 @@ pub mod fdtd;
 pub mod field;
 pub mod filter;
 pub mod freq;
+pub mod hornresp;
 pub mod ism;
+pub mod pdfread;
 pub mod stl;
 pub mod system;
 

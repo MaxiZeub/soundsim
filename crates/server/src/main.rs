@@ -70,6 +70,7 @@ impl AppState {
     fn load_project(&self, id: &str) -> Result<Project, (StatusCode, String)> {
         let b = std::fs::read(self.proj_dir(id)?.join("project.json")).map_err(|_| (StatusCode::NOT_FOUND, "projet introuvable".to_string()))?;
         let mut p: Project = serde_json::from_slice(&b).map_err(bad)?;
+        p.migrate();
         // la bibliothèque fait foi pour les HP
         let lib = self.library();
         for d in lib {
@@ -171,8 +172,10 @@ async fn main() {
         .route("/library/{id}", axum::routing::delete(del_driver))
         .route("/library/{id}/ts", get(driver_ts))
         .route("/library/extract", post(extract_pdf))
+        .route("/datasheets/{doc}/{name}", get(datasheet_file))
         .route("/library/preview", post(preview_driver))
         .route("/curve/parse", post(parse_curve_ep))
+        .route("/hornresp/parse", post(hornresp_ep))
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}", get(get_project).put(put_project).delete(del_project))
         .route("/projects/{id}/cabinet/{cid}", post(cabinet_ep))
@@ -234,32 +237,65 @@ async fn driver_ts(State(st): State<AppState>, Path(id): Path<String>) -> ApiRes
 }
 
 /// Dépôt d'une datasheet PDF (ou texte) → paramètres extraits, à valider.
-async fn extract_pdf(mut mp: Multipart) -> ApiResult {
+/// Lecture 100 % locale d'une datasheet : texte positionné (poppler), OCR tesseract si scan,
+/// aperçus PNG des pages pour l'affichage côte à côte avec les valeurs trouvées.
+async fn extract_pdf(State(st): State<AppState>, mut mp: Multipart) -> ApiResult {
     while let Some(field) = mp.next_field().await.map_err(bad)? {
         let name = field.file_name().unwrap_or("datasheet").to_string();
         let bytes = field.bytes().await.map_err(bad)?;
-        let text = if bytes.starts_with(b"%PDF") {
-            let tmp = std::env::temp_dir().join(format!("ds-{}.pdf", uuid::Uuid::new_v4()));
-            std::fs::write(&tmp, &bytes).map_err(bad)?;
-            let out = tokio::process::Command::new("pdftotext").arg("-layout").arg(&tmp).arg("-").output().await.map_err(|e| bad(format!("pdftotext indisponible : {e}")))?;
-            let _ = std::fs::remove_file(&tmp);
-            String::from_utf8_lossy(&out.stdout).to_string()
-        } else {
-            String::from_utf8_lossy(&bytes).to_string()
-        };
-        if text.trim().is_empty() {
-            return Err(bad("aucun texte dans ce PDF (scan ?) : saisir les paramètres à la main"));
+        if !bytes.starts_with(b"%PDF") {
+            // texte brut collé ou .txt
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            let mut ex = datasheet::extract(&text);
+            ex.driver.notes = format!("Importé depuis {name}");
+            let ts = ex.driver.complete();
+            return Ok(Json(json!({"extraction": ex, "ts": ts.as_ref().ok(), "error": ts.err(), "text": text.chars().take(20000).collect::<String>()})).into_response());
         }
-        let mut ex = datasheet::extract(&text);
-        ex.driver.notes = format!("Importé depuis {name}");
+        let doc = uuid::Uuid::new_v4().to_string();
+        let dir = st.data.join("datasheets").join(&doc);
+        std::fs::create_dir_all(&dir).map_err(bad)?;
+        let pdf = dir.join("source.pdf");
+        std::fs::write(&pdf, &bytes).map_err(bad)?;
+        let (pdf2, dir2) = (pdf.clone(), dir.clone());
+        let (t, previews) = tokio::task::spawn_blocking(move || {
+            let t = soundsim_core::pdfread::read_pdf(&pdf2, &dir2.join("work"));
+            let pv = soundsim_core::pdfread::render_previews(&pdf2, &dir2, 4).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(dir2.join("work"));
+            (t, pv)
+        }).await.map_err(bad)?;
+        let t = t.map_err(|e| bad(format!("lecture du PDF impossible : {e}")))?;
+        if t.words.is_empty() {
+            return Err(bad("aucun texte lisible, même par OCR : saisir les paramètres à la main"));
+        }
+        let mut ex = datasheet::extract_words(&t.words);
+        ex.driver.notes = format!("Importé depuis {name}{}", if t.ocr { " (OCR)" } else { "" });
         let ts = ex.driver.complete();
-        return Ok(Json(json!({"extraction": ex, "ts": ts.as_ref().ok(), "error": ts.err(), "text": text.chars().take(20000).collect::<String>()})).into_response());
+        return Ok(Json(json!({
+            "extraction": ex, "ts": ts.as_ref().ok(), "error": ts.err(),
+            "text": t.text.chars().take(20000).collect::<String>(),
+            "doc": doc, "ocr": t.ocr, "pages": t.pages, "previews": previews,
+        })).into_response());
     }
     Err(bad("aucun fichier reçu"))
 }
 
+async fn datasheet_file(State(st): State<AppState>, Path((doc, name)): Path<(String, String)>) -> ApiResult {
+    if uuid::Uuid::parse_str(&doc).is_err() || name.contains('/') || name.contains("..") {
+        return Err(bad("nom invalide"));
+    }
+    let b = std::fs::read(st.data.join("datasheets").join(&doc).join(&name)).map_err(|_| (StatusCode::NOT_FOUND, "fichier introuvable".to_string()))?;
+    let ct = if name.ends_with(".png") { "image/png" } else if name.ends_with(".pdf") { "application/pdf" } else { "application/octet-stream" };
+    Ok(([(axum::http::header::CONTENT_TYPE, ct)], b).into_response())
+}
+
 async fn parse_curve_ep(body: String) -> ApiResult {
     Ok(Json(parse_curve(&body).map_err(bad)?).into_response())
+}
+
+/// Import d'un enregistrement Hornresp (.txt) : géométrie + HP du fichier + interprétation proposée.
+async fn hornresp_ep(body: axum::body::Bytes) -> ApiResult {
+    let txt = String::from_utf8_lossy(&body);
+    Ok(Json(soundsim_core::hornresp::parse(&txt).map_err(bad)?).into_response())
 }
 
 // ---------- projets ----------
@@ -370,15 +406,7 @@ async fn map_ep(State(st): State<AppState>, Path(id): Path<String>, Json(r): Jso
         None => st.load_project(&id)?,
     };
     let freqs = r.freqs.unwrap_or_else(|| vec![31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0, 500.0, 630.0, 800.0, 1000.0, 1250.0, 1600.0, 2000.0, 2500.0, 3150.0, 4000.0, 5000.0, 6300.0, 8000.0, 10000.0, 12500.0, 16000.0]);
-    let bands = r.bands.unwrap_or_else(|| {
-        vec![
-            ("Sub 35–90 Hz".into(), 35.0, 90.0),
-            ("Bas-médium 90–180 Hz".into(), 90.0, 180.0),
-            ("Médium 180 Hz–1,2 kHz".into(), 180.0, 1200.0),
-            ("Aigu 1,2–16 kHz".into(), 1200.0, 16000.0),
-            ("Global 35 Hz–16 kHz".into(), 35.0, 16000.0),
-        ]
-    });
+    let bands = r.bands.unwrap_or_else(|| p.bands());
     let fd = st.fdtd_for(&id, &p);
     let used_fdtd = fd.is_some();
     let m = tokio::task::spawn_blocking(move || system::spl_map(&p, fd.as_deref(), &freqs, &bands)).await.map_err(bad)?.map_err(bad)?;

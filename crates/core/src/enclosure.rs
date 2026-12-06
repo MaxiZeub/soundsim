@@ -31,10 +31,11 @@ fn default_flare() -> Flare {
     Flare::Exp
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum Enclosure {
     /// Baffle infini (référence)
+    #[default]
     InfiniteBaffle,
     /// Boîte close. vb en m³, ql pertes (7 = peu, 3 = beaucoup d'absorbant)
     Sealed { vb: f64, #[serde(default = "ql_default")] ql: f64 },

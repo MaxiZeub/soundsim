@@ -27,12 +27,12 @@ pub fn library() -> Vec<Driver> {
         },
         Driver {
             re: Some(5.5), le: Some(1.3e-3), bl: Some(23.8), fs: Some(40.0), qms: Some(7.6), qes: Some(0.45), mms: Some(0.185), vas: Some(0.2083), sd: Some(0.1277), xmax: Some(6.0e-3), pe: Some(500.0), sensitivity: Some(96.6),
-            notes: "Hog Scoop n°1 (sortie DCX 1).".into(),
+            notes: "Hog Scoop n°1.".into(),
             ..d("thebox-18-500", "the box", "18-500/8-A", "18\" sub", "datasheet (speakerboxlite)")
         },
         Driver {
             re: Some(5.4), le: Some(2.5e-3), bl: Some(26.5), fs: Some(30.0), qms: Some(7.4), qes: Some(0.31), mms: Some(0.215), vas: Some(0.274), sd: Some(0.122), xmax: Some(12.0e-3), pe: Some(750.0), sensitivity: Some(95.6),
-            notes: "Hog Scoop n°2 (sortie DCX 2).".into(),
+            notes: "Hog Scoop n°2.".into(),
             ..d("rcf-lf18x401", "RCF", "LF18X401", "18\" sub", "datasheet (speakerboxlite)")
         },
     ]
@@ -55,44 +55,49 @@ pub fn dub_project() -> Project {
     let hog = |id: &str, name: &str, drv: &str| Cabinet {
         id: id.into(), name: name.into(), driver_id: drv.into(),
         speaker: Speaker {
-            // Hog Scoop (S. Ercegović 2006) = tapped horn replié, plans « cabinet parts » :
-            // arrière du HP dans le coin A–B, chemin B → br1 → br2 → br3 (paroi I) → sol K → br4,
-            // avant du HP débouche dans br4, bouche = face droite ouverte 950 × 600 mm. Largeur intérieure 600 mm.
+            // Hog Scoop (S. Ercegović 2006) = tapped horn replié. Géométrie reprise de l'export
+            // Hornresp fourni par Baptiste (« Hogscoop / PD 1850/3 ») ; seul le HP diffère.
+            // Chambre de gorge Vtc 50,66 L côté arrière HP, S1→S2 entre les deux faces du HP,
+            // puis S2→S3→S4→S5 jusqu'à la bouche (longueur totale 2,32 m).
             enclosure: Enclosure::TappedHorn {
-                v_throat: 0.03,
-                segments_1: vec![
-                    HornSegment { length: 0.30, s_in: 0.60 * 0.25, s_out: 0.60 * 0.125, flare: Flare::Lin },
-                    HornSegment { length: 0.45, s_in: 0.60 * 0.14, s_out: 0.60 * 0.15, flare: Flare::Lin },
-                    HornSegment { length: 0.45, s_in: 0.60 * 0.15, s_out: 0.60 * 0.17, flare: Flare::Lin },
-                    HornSegment { length: 0.70, s_in: 0.60 * 0.175, s_out: 0.60 * 0.27, flare: Flare::Lin },
-                    HornSegment { length: 0.45, s_in: 0.60 * 0.27, s_out: 0.60 * 0.345, flare: Flare::Lin },
-                    HornSegment { length: 0.35, s_in: 0.60 * 0.345, s_out: 0.60 * 0.42, flare: Flare::Lin },
+                v_throat: 0.05066,
+                segments_1: vec![HornSegment { length: 0.8665, s_in: 0.07866, s_out: 0.10524, flare: Flare::Con }],
+                segments_2: vec![
+                    HornSegment { length: 0.0678, s_in: 0.10524, s_out: 0.13896, flare: Flare::Con },
+                    HornSegment { length: 0.0971, s_in: 0.13896, s_out: 0.10674, flare: Flare::Con },
+                    HornSegment { length: 1.2861, s_in: 0.10674, s_out: 0.3591, flare: Flare::Exp },
                 ],
-                segments_2: vec![HornSegment { length: 0.25, s_in: 0.60 * 0.42, s_out: 0.60 * 0.95, flare: Flare::Con }],
             },
             n_drivers: 1, wiring: Wiring::Parallel,
         },
         size: [0.636, 0.95, 0.986], stl: None,
-        notes: "Hog Scoop (tapped horn) d'après les plans 950 × 986 × 636 : chemin ≈ 2,7 m, chambre de gorge ≈ 30 L, bouche 950 × 600. Sections LUES sur le plan (±15 %), à affiner.".into(),
+        notes: "Hog Scoop (tapped horn), géométrie de l'export Hornresp (Vtc 50,7 L, S1 787 → S5 3591 cm², 2,32 m). Paramètres HP : datasheet, non mesurés.".into(),
         measured: None,
     };
     let x0 = 10.0;
-    let src = |id: &str, name: &str, cab: &str, pos: [f64; 3], f: Vec<Filter>, amp: Option<f64>| Source {
+    let src = |id: &str, name: &str, cab: &str, pos: [f64; 3], out: &str, amp: Option<f64>| Source {
         id: id.into(), name: name.into(), cabinet_id: cab.into(), position: pos, azimuth_deg: 0.0, elevation_deg: 0.0,
-        volts: 2.83, amp_vmax: amp, filters: f, gain_db: 0.0, delay_ms: 0.0, invert: false, enabled: true,
+        volts: 2.83, amp_vmax: amp, output_id: Some(out.into()), filters: vec![], gain_db: 0.0, delay_ms: 0.0, invert: false, enabled: true,
     };
+    let out = |id: &str, name: &str, f: Vec<Filter>, color: &str| Output { id: id.into(), name: name.into(), filters: f, gain_db: 0.0, delay_ms: 0.0, invert: false, mute: false, color: color.into() };
     Project {
         name: "Sound system dub — plein air".into(),
-        notes: "Pré-rempli avec le système actuel (DCX2496, LR24). Niveaux à 2,83 V par voie : régler gains et délais comme sur le DCX.".into(),
+        notes: "Pré-rempli avec le système actuel : 4 sorties de processeur en Linkwitz-Riley 24 dB/oct. Niveaux à 2,83 V par source.".into(),
         drivers: vec![],
         cabinets: vec![
             hog("hog-thomann", "Hog Scoop 18\" (the box 18-500)", "thebox-18-500"),
             hog("hog-rcf", "Hog Scoop 18\" (RCF LF18X401)", "rcf-lf18x401"),
             Cabinet {
                 id: "hd15".into(), name: "HD15 bas-médium 578 mm".into(), driver_id: "thebox-15-300".into(),
-                speaker: Speaker { enclosure: Enclosure::FrontHorn { v_rear: 0.035, v_front: 0.004, segments: vec![HornSegment { length: 0.80, s_in: 0.0275, s_out: 0.18, flare: Flare::Exp }] }, n_drivers: 1, wiring: Wiring::Parallel },
+                // géométrie de l'enregistrement Hornresp « HD15 - PD154 » fourni par Baptiste (HP remplacé)
+                speaker: Speaker { enclosure: Enclosure::FrontHorn { v_rear: 0.052, v_front: 0.020, segments: vec![
+                    HornSegment { length: 0.2738, s_in: 0.05448, s_out: 0.072216, flare: Flare::Con },
+                    HornSegment { length: 0.1525, s_in: 0.072216, s_out: 0.105492, flare: Flare::Con },
+                    HornSegment { length: 0.1536, s_in: 0.105492, s_out: 0.178557, flare: Flare::Con },
+                    HornSegment { length: 0.0897, s_in: 0.178557, s_out: 0.220616, flare: Flare::Con },
+                ] }, n_drivers: 1, wiring: Wiring::Parallel },
                 size: [0.578, 0.85, 0.62], stl: None,
-                notes: "Repris de la simu bas-médium (pavillon 80 cm, AR 35 L), dimensions par caisson. Estimé.".into(), measured: None,
+                notes: "Géométrie Hornresp HD15 : Vrc 52 L, Vtc 20 L, S1 545 → S5 2206 cm², 67 cm. Paramètres HP : datasheet, non mesurés.".into(), measured: None,
             },
             Cabinet {
                 id: "c12v3".into(), name: "Caisson 12\" V3 pavillon".into(), driver_id: "thebox-12-280".into(),
@@ -110,18 +115,24 @@ pub fn dub_project() -> Project {
                 id: "top2".into(), name: "Top v2 (PD.CD2 + 5 APT80)".into(), driver_id: String::new(),
                 speaker: Speaker { enclosure: Enclosure::InfiniteBaffle, n_drivers: 1, wiring: Wiring::Parallel },
                 size: [0.60, 0.40, 0.35], stl: None,
-                notes: "Réponse ESTIMÉE depuis les fiches + filtre passif v2 (simu top2 V1), sans DCX. Remplacer par une mesure REW.".into(),
+                notes: "Réponse ESTIMÉE depuis les fiches + filtre passif v2 (simu top2 V1), sans filtre actif. Remplacer par une mesure REW.".into(),
                 measured: parse_curve(TOP2_FRD).ok(),
             },
         ],
+        outputs: vec![
+            out("sub", "Sub", lr(Some(35.0), Some(90.0)), "#ff8a3d"),
+            out("lowmid", "Bas-médium", lr(Some(90.0), Some(180.0)), "#d2a8ff"),
+            out("mid", "Médium", lr(Some(180.0), Some(1200.0)), "#ff6b81"),
+            out("high", "Aigu", lr(Some(1200.0), None), "#7ee787"),
+        ],
         sources: vec![
-            src("s1", "Sub Hog Thomann (DCX 1)", "hog-thomann", [x0 - 0.33, 2.0, 0.49], lr(Some(35.0), Some(90.0)), None),
-            src("s2", "Sub Hog RCF (DCX 2)", "hog-rcf", [x0 + 0.33, 2.0, 0.49], lr(Some(35.0), Some(90.0)), None),
-            src("s3", "HD15 gauche (DCX 3)", "hd15", [x0 - 0.3, 2.0, 1.30], lr(Some(90.0), Some(180.0)), None),
-            src("s4", "HD15 droite (DCX 3)", "hd15", [x0 + 0.3, 2.0, 1.30], lr(Some(90.0), Some(180.0)), None),
-            src("s5", "12\" V3 gauche (DCX 4)", "c12v3", [x0 - 0.3, 2.0, 1.95], lr(Some(180.0), Some(1200.0)), Some(40.0)),
-            src("s6", "12\" V3 droite (DCX 4)", "c12v3", [x0 + 0.3, 2.0, 1.95], lr(Some(180.0), Some(1200.0)), Some(40.0)),
-            src("s7", "Top v2 (DCX 5)", "top2", [x0, 2.0, 2.47], lr(Some(1200.0), None), None),
+            src("s1", "Sub Hog Thomann", "hog-thomann", [x0 - 0.33, 2.0, 0.49], "sub", None),
+            src("s2", "Sub Hog RCF", "hog-rcf", [x0 + 0.33, 2.0, 0.49], "sub", None),
+            src("s3", "HD15 gauche", "hd15", [x0 - 0.3, 2.0, 1.30], "lowmid", None),
+            src("s4", "HD15 droite", "hd15", [x0 + 0.3, 2.0, 1.30], "lowmid", None),
+            src("s5", "12\" V3 gauche", "c12v3", [x0 - 0.3, 2.0, 1.95], "mid", Some(40.0)),
+            src("s6", "12\" V3 droite", "c12v3", [x0 + 0.3, 2.0, 1.95], "mid", Some(40.0)),
+            src("s7", "Top v2", "top2", [x0, 2.0, 2.47], "high", None),
         ],
         environment: Environment::Outdoor { size: [20.0, 30.0, 8.0], ground_absorption: 0.1, temp_c: 20.0, rh: 60.0 },
         listeners: vec![

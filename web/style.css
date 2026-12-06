@@ -34,3 +34,14 @@ progress { width:100%; }
 .pill { font-size:11px; padding:1px 6px; border-radius:9px; background:#2a313b; color:var(--muted); }
 .warn { color:#e3b341; } .ok { color:#3fb950; }
 pre.ds { max-height:240px; overflow:auto; background:#0c0f13; padding:8px; font-size:11px; white-space:pre-wrap; }
+
+/* datasheet : valeurs ↔ page */
+.dsview { display: grid; grid-template-columns: minmax(260px, 1fr) 2fr; gap: 12px; align-items: start; }
+@media (max-width: 900px) { .dsview { grid-template-columns: 1fr; } }
+.dstab tr { cursor: pointer; }
+.dstab tr.hl { background: rgba(255, 200, 0, .18); }
+.dspages { max-height: 80vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.dspage { position: relative; }
+.dspage img { width: 100%; display: block; background: #fff; border-radius: 4px; }
+.dsbox { position: absolute; border: 2px solid rgba(0, 200, 120, .8); background: rgba(0, 200, 120, .12); border-radius: 3px; cursor: pointer; }
+.dsbox.hl { border-color: #ffb000; background: rgba(255, 176, 0, .3); }

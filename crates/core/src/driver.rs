@@ -78,6 +78,12 @@ impl Driver {
         let mut sd = self.sd;
         let mut cms = self.cms;
         let mut mms = self.mms;
+        if sd.is_none() && cms.is_none() {
+            // Cms depuis Fs + Mms, puis Sd depuis Vas (fiches sans Sd ni Cms)
+            if let (Some(m), Some(_)) = (mms, self.vas) {
+                cms = Some(1.0 / (ws * ws * m));
+            }
+        }
         if sd.is_none() {
             if let (Some(v), Some(c)) = (self.vas, cms) {
                 sd = Some((v / (RHO * C0 * C0 * c)).sqrt());

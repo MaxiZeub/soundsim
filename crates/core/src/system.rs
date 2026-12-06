@@ -1,4 +1,4 @@
-//! Projet complet : bibliothèque HP, caissons, sources placées (voies DCX), environnement,
+//! Projet complet : bibliothèque HP, caissons, processeur (sorties), sources placées, environnement,
 //! points d'écoute, cartes SPL. Combine propagation analytique (images) et FDTD (basses fréquences).
 use crate::driver::Driver;
 use crate::enclosure::{Speaker, SpeakerResponse};
@@ -31,6 +31,49 @@ pub struct Cabinet {
     pub measured: Option<crate::curves::Curve>,
 }
 
+/// Sortie de processeur (voie) : chaîne de filtres commune à toutes les sources qui y sont branchées.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Output {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub filters: Vec<Filter>,
+    #[serde(default)]
+    pub gain_db: f64,
+    #[serde(default)]
+    pub delay_ms: f64,
+    #[serde(default)]
+    pub invert: bool,
+    #[serde(default)]
+    pub mute: bool,
+    /// couleur d'affichage (#rrggbb), facultative
+    #[serde(default)]
+    pub color: String,
+}
+
+impl Output {
+    pub fn eval(&self, f: f64) -> C64 {
+        if self.mute {
+            return C64::new(0.0, 0.0);
+        }
+        let g = 10f64.powf(self.gain_db / 20.0) * if self.invert { -1.0 } else { 1.0 };
+        chain_eval(&self.filters, f) * g * C64::from_polar(1.0, -2.0 * PI * f * self.delay_ms * 1e-3)
+    }
+    /// bande passante nominale d'après les passe-haut / passe-bas de la chaîne
+    pub fn band(&self) -> (f64, f64) {
+        let mut lo: f64 = 20.0;
+        let mut hi: f64 = 20000.0;
+        for fl in &self.filters {
+            match fl {
+                Filter::Highpass { fc, .. } => lo = lo.max(*fc),
+                Filter::Lowpass { fc, .. } => hi = hi.min(*fc),
+                _ => {}
+            }
+        }
+        (lo, hi.max(lo * 1.01))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Source {
     pub id: String,
@@ -48,7 +91,10 @@ pub struct Source {
     /// tension max de l'ampli (V RMS) pour le SPL max
     #[serde(default)]
     pub amp_vmax: Option<f64>,
-    /// chaîne de filtres (voie DCX)
+    /// sortie du processeur qui alimente cette source (None = signal direct)
+    #[serde(default)]
+    pub output_id: Option<String>,
+    /// filtres propres à cette source (égalisation individuelle), en plus de la sortie
     #[serde(default)]
     pub filters: Vec<Filter>,
     #[serde(default)]
@@ -114,6 +160,9 @@ pub struct Project {
     pub notes: String,
     pub drivers: Vec<Driver>,
     pub cabinets: Vec<Cabinet>,
+    /// processeur : sorties (voies)
+    #[serde(default)]
+    pub outputs: Vec<Output>,
     pub sources: Vec<Source>,
     pub environment: Environment,
     pub listeners: Vec<Listener>,
@@ -154,10 +203,14 @@ pub fn prepare(p: &Project, freqs: &[f64]) -> Result<Vec<Prepared>, String> {
         let cab = p.cabinets.iter().find(|c| c.id == s.cabinet_id).ok_or(format!("caisson « {} » introuvable", s.cabinet_id))?;
         let r = cabinet_response(p, cab, freqs, s.volts, s.amp_vmax)?;
         let g = 10f64.powf(s.gain_db / 20.0) * if s.invert { -1.0 } else { 1.0 };
+        let outp = s.output_id.as_ref().and_then(|id| p.outputs.iter().find(|o| &o.id == id));
         let a: Vec<C64> = freqs
             .iter()
             .zip(r.p1m_free.iter())
-            .map(|(&f, &p1)| p1 * chain_eval(&s.filters, f) * g * C64::from_polar(1.0, -2.0 * PI * f * s.delay_ms * 1e-3))
+            .map(|(&f, &p1)| {
+                let ho = outp.map(|o| o.eval(f)).unwrap_or(C64::new(1.0, 0.0));
+                p1 * ho * chain_eval(&s.filters, f) * g * C64::from_polar(1.0, -2.0 * PI * f * s.delay_ms * 1e-3)
+            })
             .collect();
         let radius = (r.radiating_area / PI).sqrt();
         let dir = Directive { radius, axis: aim_vector(s.azimuth_deg, s.elevation_deg), floor_db: -20.0 };
@@ -424,4 +477,50 @@ fn measured_response(c: &crate::curves::Curve, freqs: &[f64], volts: f64, amp: O
         radiating_area: cab.size[0] * cab.size[2] * 0.5,
         volts,
     }
+}
+
+impl Project {
+    /// Migration des projets 0.1 : les filtres étaient portés par chaque source.
+    /// On crée une sortie par chaîne de filtres distincte et on y branche les sources.
+    pub fn migrate(&mut self) {
+        if !self.outputs.is_empty() || self.sources.iter().all(|s| s.filters.is_empty()) {
+            return;
+        }
+        let mut outs: Vec<Output> = vec![];
+        for s in self.sources.iter_mut() {
+            if s.output_id.is_some() || s.filters.is_empty() {
+                continue;
+            }
+            let key = serde_json::to_string(&s.filters).unwrap_or_default();
+            let found = outs.iter().find(|o| serde_json::to_string(&o.filters).unwrap_or_default() == key).map(|o| o.id.clone());
+            let id = match found {
+                Some(id) => id,
+                None => {
+                    let n = outs.len() + 1;
+                    outs.push(Output { id: format!("out{n}"), name: format!("Sortie {n}"), filters: s.filters.clone(), gain_db: 0.0, delay_ms: 0.0, invert: false, mute: false, color: String::new() });
+                    format!("out{n}")
+                }
+            };
+            s.output_id = Some(id);
+            s.filters.clear();
+        }
+        self.outputs = outs;
+    }
+
+    /// Bandes d'analyse pour les cartes : une par sortie + global.
+    pub fn bands(&self) -> Vec<(String, f64, f64)> {
+        let mut v: Vec<(String, f64, f64)> = self.outputs.iter().filter(|o| !o.mute).map(|o| {
+            let (lo, hi) = o.band();
+            (format!("{} ({}–{})", o.name, fmt_hz(lo), fmt_hz(hi)), lo, hi)
+        }).collect();
+        let lo = v.iter().map(|b| b.1).fold(f64::INFINITY, f64::min);
+        let hi = v.iter().map(|b| b.2).fold(0.0, f64::max);
+        let (lo, hi) = if lo.is_finite() && hi > lo { (lo, hi) } else { (20.0, 20000.0) };
+        v.push((format!("Global ({}–{})", fmt_hz(lo), fmt_hz(hi)), lo, hi));
+        v
+    }
+}
+
+fn fmt_hz(f: f64) -> String {
+    if f >= 1000.0 { format!("{} kHz", (f / 100.0).round() / 10.0) } else { format!("{} Hz", f.round()) }
 }

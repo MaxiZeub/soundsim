@@ -1,4 +1,4 @@
-//! Filtres type processeur (DCX2496) : passe-haut / passe-bas Butterworth et Linkwitz-Riley,
+//! Filtres de processeur génériques : passe-haut / passe-bas Butterworth, Linkwitz-Riley, Bessel,
 //! égaliseurs paramétriques, plateaux, gain, délai, polarité. Évalués en analogique (s = jω).
 use crate::C64;
 use serde::{Deserialize, Serialize};
@@ -20,9 +20,15 @@ pub enum Filter {
     Peq { fc: f64, q: f64, gain_db: f64 },
     LowShelf { fc: f64, gain_db: f64 },
     HighShelf { fc: f64, gain_db: f64 },
+    /// passe-tout 1er ordre (q ignoré) ou 2e ordre
+    Allpass { fc: f64, order: u32, #[serde(default = "q707")] q: f64 },
     Gain { db: f64 },
     DelayMs { ms: f64 },
     Invert,
+}
+
+fn q707() -> f64 {
+    std::f64::consts::FRAC_1_SQRT_2
 }
 
 /// Pôles normalisés (ωc = 1) d'un Butterworth d'ordre n, sous forme de sections (Q par section, + section du 1er ordre si impair).
@@ -104,6 +110,10 @@ impl Filter {
                 let q = std::f64::consts::FRAC_1_SQRT_2;
                 a * (a * x * x + x * (a.sqrt() / q) + 1.0) / (x * x + x * (a.sqrt() / q) + a)
             }
+            Filter::Allpass { fc, order, q } => {
+                let x = s / (2.0 * PI * fc);
+                if *order <= 1 { (1.0 - x) / (1.0 + x) } else { (x * x - x / *q + 1.0) / (x * x + x / *q + 1.0) }
+            }
             Filter::Gain { db } => C64::new(10f64.powf(db / 20.0), 0.0),
             Filter::DelayMs { ms } => C64::from_polar(1.0, -w * ms * 1e-3),
             Filter::Invert => C64::new(-1.0, 0.0),
@@ -127,6 +137,13 @@ mod tests {
             assert!((s.norm() - 1.0).abs() < 1e-9, "{f}: {}", s.norm());
         }
         assert!((20.0 * lp.eval(180.0).norm().log10() + 6.02).abs() < 0.05);
+    }
+    #[test]
+    fn allpass_flat() {
+        let a = Filter::Allpass { fc: 100.0, order: 2, q: 0.707 };
+        for f in [10.0, 100.0, 1000.0] {
+            assert!((a.eval(f).norm() - 1.0).abs() < 1e-9);
+        }
     }
     #[test]
     fn butter_3db() {

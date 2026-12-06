@@ -9,11 +9,12 @@ Logiciel auto-hébergé de simulation de caissons et de sound system, écrit en 
 | Domaine | Méthode | Précision attendue |
 |---|---|---|
 | Caisson seul : clos, bass-reflex, passe-bande 4, pavillon avant, tapped horn (type Hornresp) | Thiele-Small + matrices de transfert (onde plane, Webster) | ±1–2 dB vs Hornresp (validé sur le 12" V3 : 105,6 dB / 2,83 V, identique au modèle Python) |
-| Filtres processeur (DCX2496) | LR 12/24/48, Butterworth, Bessel, PEQ, plateaux, gain, délai, polarité | exact |
+| Processeur générique : sorties avec chaînes de filtres | LR 12/24/48, Butterworth, Bessel, PEQ, plateaux, passe-tout, gain, délai, polarité | exact |
 | Système : sommation des voies, interférences, alignement | somme complexe des sources (réponse × filtres × propagation) | dépend des modèles de caissons |
 | Propagation 3D basses fréquences : modes de salle, interférences, diffraction par les caissons et obstacles | **FDTD 3D** (équation des ondes, schéma SLF 7 points, parois à impédance de Kowalczyk–van Walstijn, couches absorbantes pour le plein air) | validé : champ libre ±1 dB, premier mode de salle à ±1,5 Hz, plein air ±1,5 dB à 25 m |
 | Propagation hautes fréquences | sources images (salle parallélépipédique) ou sol seul (plein air), directivité piston, absorption de l'air ISO 9613-1 | indicative (pas de diffusion ni de directivité mesurée) |
-| Bibliothèque HP | saisie, **import de datasheet PDF** (extraction automatique des T/S à vérifier), courbes .frd/.zma/REW | dépend de la fiche |
+| Bibliothèque HP | saisie, **import de datasheet PDF 100 % local** (poppler, OCR tesseract pour les scans, aucune IA ni service en ligne), aperçu de la page avec les valeurs surlignées, courbes .frd/.zma/REW | dépend de la fiche |
+| Import Hornresp | enregistrement .txt (sections S1…Sn, Con/Exp/Par, chambres Vrc/Vtc, HP) → pavillon avant ou tapped horn | géométrie exacte, chambre lumpée |
 | Géométrie | blocs ou **STL** (voxelisés) pour les caissons et obstacles | à la taille de la grille (≈ λ/10 à fmax) |
 
 La FDTD tourne sous `fmax` (250–400 Hz selon la taille du lieu) ; au-dessus, la méthode des sources images prend le relais (fondu entre 0,6 et 0,85 × fmax). Les résultats 3D sont stockés par source : changer un filtre, un gain ou un délai ne nécessite pas de relancer le calcul, seule la géométrie le fait.
@@ -23,7 +24,9 @@ La FDTD tourne sous `fmax` (250–400 Hz selon la taille du lieu) ; au-dessus, l
 - Directivité réelle des caissons à partir des STEP : maillage Gmsh + BEM (Bempp-cl) dans un conteneur annexe.
 - Absorption des parois par bande d'octave, salles non parallélépipédiques (STL de la salle).
 - FDTD sur GPU (Vulkan / wgpu, Tesla P4) et découpage NUMA.
-- Export des presets DCX, import des mesures REW pour comparer simulé / mesuré.
+- Lecture d'un morceau : carte 3D animée par voie et écoute au point choisi.
+- Public modélisé (silhouettes, absorption).
+- Import des mesures REW pour comparer simulé / mesuré.
 
 ## Lancer en local
 
