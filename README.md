@@ -18,6 +18,12 @@ Logiciel auto-hébergé de simulation de caissons et de sound system, écrit en 
 | Musique sur la piste | morceau rejoué dans le navigateur à travers des biquads équivalents à chaque sortie ; la carte de chaque sortie est pondérée par son niveau instantané ; écoute par convolution avec la réponse impulsionnelle calculée au point choisi | indicative (somme énergétique des voies, pas de propagation instantanée) |
 | Public | zones remplies (densité) ou personnes placées ; FDTD : un bloc absorbant par personne ; analytique : atténuation du son rasant sous la hauteur des têtes et sol de salle plus absorbant | estimée (ordres de grandeur de la littérature) |
 | Import Hornresp | enregistrement .txt (sections S1…Sn, Con/Exp/Par, chambres Vrc/Vtc, HP) → pavillon avant ou tapped horn | géométrie exacte, chambre lumpée |
+| Alignement des voies (Outils) | délai et polarité par sortie maximisant la sommation à ±¾ d'octave de chaque coupure, moyenne sur les points d'écoute | simulé, à confirmer en mesure |
+| SPL max et limiteurs (Outils) | par caisson et par fréquence : minimum de Xmax, Pe et tension d'ampli ; marge et seuil (V, dBu si gain d'ampli saisi) par sortie | estimé (sinus, sans compression thermique) |
+| Configurations de subs (Outils) | cardioïde, end-fire, arc électronique, ligne : positions, orientations, délais et polarités par caisson, annulable | exacte géométriquement |
+| Comparaison A/B (Outils) | deux scénarios mémorisés avec le projet ; uniformité par bande (part de la piste à ±3 dB, écart-type, p5–p95, médiane) | simulé |
+| Export processeur (Outils) | filtres, gains, délais, polarités, seuils : CSV, texte, JSON neutres, pour n'importe quel processeur | — |
+| Mode chantier (Caissons) | fiche de fabrication et liste de débit (.md, .csv) : panneaux, pavillon déplié, contrôle des volumes, nombre de plaques, masse | cotes estimées, à vérifier sur plan |
 | Géométrie | blocs ou **STL** (voxelisés) pour les caissons et obstacles | à la taille de la grille (≈ λ/10 à fmax) |
 
 La FDTD tourne sous `fmax` (250–400 Hz selon la taille du lieu) ; au-dessus, la méthode des sources images prend le relais (fondu entre 0,6 et 0,85 × fmax). Les résultats 3D sont stockés par source : changer un filtre, un gain ou un délai ne nécessite pas de relancer le calcul, seule la géométrie le fait.

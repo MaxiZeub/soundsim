@@ -1,7 +1,7 @@
 # À placer dans /opt/soundsim sur le conteneur LXC « soundsim ».
 services:
   soundsim:
-    image: ghcr.io/maxizeub/soundsim:0.2.0
+    image: ghcr.io/maxizeub/soundsim:0.3.0
     container_name: soundsim
     restart: unless-stopped
     ports:

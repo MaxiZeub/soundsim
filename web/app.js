@@ -28,6 +28,7 @@ $$('nav button').forEach(b => b.onclick = () => {
   if (b.dataset.tab === 'caissons') renderCabs();
   if (b.dataset.tab === 'hp') renderDrivers();
   if (b.dataset.tab === 'env') renderEnv();
+  if (b.dataset.tab === 'outils') renderTools();
   window.dispatchEvent(new Event('resize'));
 });
 
@@ -365,7 +366,8 @@ function renderCabEdit() {
   <label class="file" style="display:inline-block">Importer la géométrie d'un fichier Hornresp (.txt)<input type="file" id="hrIn" accept=".txt"></label>
   <label class="file" style="display:inline-block">Modèle 3D STL (obstacle pour le calcul 3D)<input type="file" id="stlIn" accept=".stl"></label> ${c.stl ? `<span class="pill">${esc(c.stl)}</span>` : ''}</p>
   <label class="muted small">Notes<input class="w" data-c="notes" value="${esc(c.notes)}"></label>
-  <p>Tension <input type="number" id="cabV" value="2.83" step="0.1"> V · ampli max <input type="number" id="cabVmax" placeholder="V RMS"> V <button id="cabSim" class="primary">Simuler</button> <span id="cabInfo" class="small"></span></p>`;
+  <p>Tension <input type="number" id="cabV" value="2.83" step="0.1"> V · ampli max <input type="number" id="cabVmax" placeholder="V RMS"> V <button id="cabSim" class="primary">Simuler</button> <span id="cabInfo" class="small"></span></p>
+  <div id="buildBox"></div>`;
   const upd = () => { markDirty(); simCab(); };
   $$('[data-c]', el).forEach(i => i.onchange = () => { c[i.dataset.c] = i.value; upd(); if (i.dataset.c === 'name') renderCabs(); });
   $$('[data-sp]', el).forEach(i => i.onchange = () => { c.speaker[i.dataset.sp] = i.type === 'number' ? +i.value : i.value; upd(); });
@@ -403,6 +405,7 @@ function renderCabEdit() {
     } catch (err) { toast('Erreur STL : ' + err.message); }
   };
   $('#cabSim').onclick = simCab;
+  showBuild(c);
   simCab();
 }
 const simCab = debounce(async () => {
@@ -908,6 +911,255 @@ function startMusicMap() {
   T.anim = M.anim;
 }
 
+
+// ---------------- outils : alignement, limiteurs, subs, A/B, export ----------------
+const dl = (name, text, type = 'text/plain') => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: type + ';charset=utf-8' })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
+const slug = s => String(s || 'projet').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+const lisChecks = id => `<span class="small">${S.project.listeners.map((l, i) => `<label style="display:inline;margin-right:8px"><input type="checkbox" class="${id}" value="${i}" checked style="width:auto"> ${esc(l.name)}</label>`).join('')}</span>`;
+const lisSel = id => $$('.' + id).filter(c => c.checked).map(c => +c.value);
+const outName = id => (S.project.outputs || []).find(o => o.id === id)?.name || id;
+function renderTools() {
+  if (!S.project) return;
+  renderAlign(); renderLimits(); renderSubs(); renderAB(); renderExport();
+}
+function renderAlign() {
+  const el = $('#toolAlign');
+  el.innerHTML = `<h3>Alignement automatique des voies</h3>
+  <p class="muted small">De la voie la plus grave à la plus aiguë : délai et polarité de chaque sortie qui donnent la meilleure sommation autour de la coupure (±¾ d'octave), en moyenne sur les points d'écoute cochés. Les délais sont ramenés à ≥ 0. Résultat SIMULÉ : à confirmer en mesure (REW).</p>
+  <p>Points : ${lisChecks('alLis')}</p>
+  <button id="alRun" class="primary">Calculer</button> <span id="alInfo" class="small"></span>
+  <div id="alRes"></div>`;
+  $('#alRun').onclick = async () => {
+    $('#alInfo').textContent = 'calcul…';
+    try {
+      const r = await api(`/projects/${S.pid}/align`, { json: { project: S.project, listeners: lisSel('alLis') } });
+      S.align = r; $('#alInfo').textContent = '';
+      $('#alRes').innerHTML = `<table><tr><th>Sortie</th><th>Coupure</th><th>Délai</th><th>Polarité</th><th>Phase à la coupure</th><th>Sommation à la coupure</th></tr>${r.map(a => `<tr><td>${esc(a.name)}</td><td>${a.xover_hz ? fmt(a.xover_hz, 0) + ' Hz' : 'référence'}</td>
+        <td>${fmt(a.delay_before_ms, 2)} → <b>${fmt(a.delay_ms, 2)} ms</b></td><td>${a.invert_before ? 'inversée' : 'normale'} → <b>${a.invert ? 'inversée' : 'normale'}</b></td>
+        <td>${a.phase_before_deg == null ? '' : `${fmt(a.phase_before_deg, 0)}° → <b>${fmt(a.phase_after_deg, 0)}°</b>`}</td>
+        <td>${a.sum_before_db == null ? '' : `${fmt(a.sum_before_db, 1)} → <b>${fmt(a.sum_after_db, 1)} dB</b>`}</td></tr>`).join('')}</table>
+        <p class="muted small">Sommation : 0 dB = les deux voies parfaitement en phase à la coupure ; −6 dB ou moins = annulation.</p>
+        <button id="alApply">Appliquer au processeur</button>`;
+      $('#alApply').onclick = () => {
+        r.forEach(a => { const o = S.project.outputs.find(o => o.id === a.id); if (o) { o.delay_ms = a.delay_ms; o.invert = a.invert; } });
+        markDirty(); renderSources(); if (typeof renderOutputs === 'function') renderOutputs(); renderExport(); toast('Délais et polarités appliqués (pense à enregistrer)');
+      };
+    } catch (e) { $('#alInfo').textContent = 'Erreur : ' + e.message; }
+  };
+}
+function renderLimits() {
+  const el = $('#toolLimits'), p = S.project;
+  el.innerHTML = `<h3>SPL max réel et limiteurs</h3>
+  <p class="muted small">Pour chaque caisson et chaque fréquence : tension max = la plus petite entre excursion (Xmax), tenue thermique (Pe) et ampli (V ampli max, onglet Système). Chaque voie monte jusqu'au premier caisson en limite (sinus, cas le plus défavorable). Gain d'ampli facultatif pour obtenir le seuil en dBu.</p>
+  <table><tr><th>Sortie</th><th>Gain ampli (dB)</th></tr>${(p.outputs || []).map((o, i) => `<tr><td>${esc(o.name)}</td><td><input type="number" step="0.5" data-ag="${i}" value="${o.amp_gain_db ?? ''}" placeholder="ex. 32" style="width:90px"></td></tr>`).join('')}</table>
+  <p>Points : ${lisChecks('limLis')}</p>
+  <button id="limRun" class="primary">Calculer</button> <span id="limInfo" class="small"></span>
+  <div id="limRes"></div><div id="limPlot" class="plot small"></div>`;
+  $$('[data-ag]', el).forEach(i => i.onchange = () => { p.outputs[+i.dataset.ag].amp_gain_db = i.value === '' ? null : +i.value; markDirty(); });
+  $('#limRun').onclick = async () => {
+    $('#limInfo').textContent = 'calcul…';
+    try {
+      const r = await api(`/projects/${S.pid}/limits`, { json: { project: p, listeners: lisSel('limLis') } });
+      S.limits = r; $('#limInfo').textContent = '';
+      $('#limRes').innerHTML = `<table><tr><th>Sortie</th><th>Marge</th><th>Seuil limiteur</th><th>Caissons : tension max, limite</th></tr>${r.outputs.map(o => `<tr><td>${esc(o.name)}</td>
+        <td>${o.headroom_db == null ? '—' : `<b>${o.headroom_db >= 0 ? '+' : ''}${fmt(o.headroom_db, 1)} dB</b>`}</td>
+        <td>${o.threshold_dbu == null ? (o.sources[0] ? `${fmt(o.sources[0].v_rms, 1)} V RMS / ${fmt(o.sources[0].v_peak, 1)} V crête en sortie d'ampli` : '—') : `<b>${fmt(o.threshold_dbu, 1)} dBu</b> en sortie processeur`}</td>
+        <td class="small">${o.sources.map(s => `${esc(s.name)} : ${fmt(s.v_rms, 1)} V (≈ ${fmt(s.watts, 0)} W), ${esc(s.cause)} à ${fmt(s.limit_hz, 0)} Hz`).join('<br>')}${o.warnings.length ? `<br><span class="warn">${o.warnings.map(esc).join('<br>')}</span>` : ''}</td></tr>`).join('')}</table>
+        <p class="muted small">Marge = combien on peut monter chaque voie au-dessus des réglages actuels. Seuil = niveau RMS sinus ; pour un limiteur crête, ajouter 3 dB. Tenue thermique avec Pe du constructeur (programme musical : environ 3 dB de mieux). ESTIMÉ.</p>
+        <label>Point <select id="limPt">${r.points.map((q, i) => `<option value="${i}">${esc(q[0])}</option>`).join('')}</select></label>`;
+      const draw = () => { const k = +$('#limPt').value; plot($('#limPlot'), r.freqs, [{ label: 'SPL max (limiteurs)', data: r.points[k][1], color: '#ff6b81', width: 2 }, { label: 'réglages actuels', data: r.points_now[k][1], color: '#8b95a5' }], { ylabel: 'dB SPL' }); };
+      $('#limPt').onchange = draw; draw();
+    } catch (e) { $('#limInfo').textContent = 'Erreur : ' + e.message; }
+  };
+}
+// générateur de configurations de subs
+function renderSubs() {
+  const el = $('#toolSubs'), p = S.project;
+  const low = [...(p.outputs || [])].sort((a, b) => (a.filters.find(f => f.type === 'lowpass')?.fc ?? 2e4) - (b.filters.find(f => f.type === 'lowpass')?.fc ?? 2e4))[0];
+  el.innerHTML = `<h3>Configurations de subs</h3>
+  <p class="muted small">Agit sur la position, l'orientation, le délai et la polarité <b>propres à chaque caisson</b> (onglet Système), sans toucher au processeur. Le premier caisson coché sert de référence.</p>
+  <p class="small">${p.sources.map((s, i) => `<label style="display:inline;margin-right:8px"><input type="checkbox" class="subPick" value="${i}" style="width:auto" ${s.output_id && s.output_id === low?.id ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')}</p>
+  <div class="grid">
+    <label>Configuration<select id="subType"><option value="cardio">Cardioïde (1 caisson sur 2 retourné)</option><option value="endfire">End-fire (en ligne vers le public)</option><option value="arc">Arc électronique (ligne droite, délais en arc)</option><option value="line">Ligne droite, sans délai</option></select></label>
+    <label>Écart <span class="unit">m</span><input type="number" step="0.05" id="subD" value="0.85"></label>
+    <label>Fréquence visée <span class="unit">Hz</span><input type="number" step="1" id="subF" value="63"></label>
+    <label>Ouverture de l'arc <span class="unit">° (arc)</span><input type="number" step="5" id="subA" value="60"></label>
+  </div>
+  <p class="small" id="subHelp"></p>
+  <button id="subGo" class="primary">Appliquer</button> <button id="subUndo" disabled>Annuler</button>`;
+  const help = () => {
+    const t = $('#subType').value, f = +$('#subF').value;
+    $('#subHelp').innerHTML = {
+      cardio: `Caissons empilés ou côte à côte, un sur deux tourné vers l'arrière, reculé de l'écart, inversé et retardé de écart / c. Écart conseillé ≈ λ/4 à la fréquence visée = <b>${fmt(343 / f / 4, 2)} m</b>. Gain : −15 à −25 dB derrière (scène) autour de cette fréquence.`,
+      endfire: `Caissons alignés vers le public, chacun retardé du temps de vol jusqu'au dernier (écart / c par rang). Écart conseillé ≈ λ/4 = <b>${fmt(343 / f / 4, 2)} m</b>. Forte directivité vers l'avant, encombrant en profondeur.`,
+      arc: `Caissons en ligne droite (écart entre centres), délais qui imitent un arc de l'ouverture choisie : couverture plus large et plus régulière qu'une ligne droite (pas de « power alley » aussi marqué).`,
+      line: `Caissons côte à côte à l'écart choisi, tous en phase : remet à zéro délais et polarités propres.`,
+    }[t];
+  };
+  ['subType', 'subF'].forEach(id => $('#' + id).onchange = help); help();
+  $('#subGo').onclick = () => {
+    const idx = $$('.subPick').filter(c => c.checked).map(c => +c.value);
+    if (idx.length < 2) { toast('Coche au moins 2 caissons'); return; }
+    S.subUndo = structuredClone(idx.map(i => p.sources[i]));
+    S.subUndoIdx = idx;
+    const t = $('#subType').value, d = +$('#subD').value, c = 343;
+    const ref = p.sources[idx[0]], az = (ref.azimuth_deg || 0) * Math.PI / 180;
+    const fwd = [Math.sin(az), Math.cos(az)], side = [Math.cos(az), -Math.sin(az)];
+    const n = idx.length, put = (s, along, across) => { s.position[0] = +(ref.position[0] + fwd[0] * along + side[0] * across).toFixed(3); s.position[1] = +(ref.position[1] + fwd[1] * along + side[1] * across).toFixed(3); s.position[2] = ref.position[2]; };
+    idx.forEach((i, k) => {
+      const s = p.sources[i]; s.invert = false; s.delay_ms = 0; s.azimuth_deg = ref.azimuth_deg;
+      if (t === 'cardio') {
+        const back = k % 2 === 1, pair = Math.floor(k / 2), np = Math.ceil(n / 2);
+        put(s, back ? -d : 0, (pair - (np - 1) / 2) * (S.project.cabinets.find(c => c.id === s.cabinet_id)?.size[0] || 0.7));
+        if (back) { s.azimuth_deg = Math.round(((ref.azimuth_deg + 180 + 540) % 360) - 180); s.invert = true; s.delay_ms = +(d / c * 1000).toFixed(2); }
+      } else if (t === 'endfire') {
+        put(s, -k * d, 0);
+        s.delay_ms = +((n - 1 - k) * d / c * 1000).toFixed(2);
+      } else {
+        const x = (k - (n - 1) / 2) * d;
+        put(s, 0, x);
+        if (t === 'arc') {
+          // arc virtuel : rayon tel que la ligne sous-tende l'ouverture choisie
+          const L = (n - 1) * d, half = (+$('#subA').value / 2) * Math.PI / 180, R = half > 0 ? L / 2 / Math.sin(half) : 1e9;
+          const sag = R - Math.sqrt(Math.max(0, R * R - x * x));
+          s.delay_ms = +(sag / c * 1000).toFixed(2);
+        }
+      }
+    });
+    // ramène les délais propres à ≥ 0
+    const m = Math.min(...idx.map(i => p.sources[i].delay_ms)); idx.forEach(i => p.sources[i].delay_ms = +(p.sources[i].delay_ms - m).toFixed(2));
+    $('#subUndo').disabled = false;
+    markDirty(); renderSources(); build3dScene(); renderExport(); toast('Configuration appliquée : voir la Carte 3D (et relancer le calcul 3D pour les basses)');
+  };
+  $('#subUndo').onclick = () => { S.subUndoIdx.forEach((i, k) => p.sources[i] = S.subUndo[k]); $('#subUndo').disabled = true; markDirty(); renderSources(); build3dScene(); renderExport(); };
+}
+// comparaison A/B
+function scenarioOf(p) { const c = structuredClone(p); delete c.scenarios; delete c.drivers; return c; }
+function renderAB() {
+  const el = $('#toolAB'), p = S.project; p.scenarios = p.scenarios || [];
+  el.innerHTML = `<h3>Comparaison de scénarios</h3>
+  <p class="muted small">Mémorise l'état actuel (positions, processeur, lieu, public…) comme scénario A ou B, puis compare l'uniformité sur la piste : zones de public si définies, sinon tout le sol. Les scénarios sont enregistrés avec le projet.</p>
+  <table>${['A', 'B'].map((k, i) => `<tr><td><b>${k}</b></td><td>${p.scenarios[i] ? esc(p.scenarios[i].scenario_name || '') + ` <span class="muted small">${esc(p.scenarios[i].saved_at || '')}</span>` : '<span class="muted">vide</span>'}</td>
+    <td><button data-abs="${i}">Mémoriser l'état actuel</button> ${p.scenarios[i] ? `<button data-abl="${i}">Recharger</button>` : ''}</td></tr>`).join('')}</table>
+  <button id="abRun" class="primary" ${p.scenarios.length < 2 || !p.scenarios[0] || !p.scenarios[1] ? 'disabled' : ''}>Comparer A et B</button> <button id="abNow">Score de l'état actuel</button> <span id="abInfo" class="small"></span>
+  <div id="abRes"></div>`;
+  $$('[data-abs]', el).forEach(b => b.onclick = () => {
+    const name = prompt('Nom du scénario', ['A', 'B'][+b.dataset.abs] + ' : ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
+    if (name == null) return;
+    const sc = scenarioOf(p); sc.scenario_name = name; sc.saved_at = new Date().toLocaleString('fr-FR');
+    p.scenarios[+b.dataset.abs] = sc; markDirty(); renderAB();
+  });
+  $$('[data-abl]', el).forEach(b => b.onclick = () => {
+    const sc = structuredClone(p.scenarios[+b.dataset.abl]); delete sc.scenario_name; delete sc.saved_at;
+    const keep = { scenarios: p.scenarios, drivers: p.drivers };
+    S.project = Object.assign(sc, keep); markDirty();
+    renderSources(); renderListenerSel(); renderCabs(); renderEnv(); build3dScene(); renderTools(); toast('Scénario rechargé (non enregistré)');
+  });
+  const score = async sc => api(`/projects/${S.pid}/score`, { json: { project: Object.assign(structuredClone(sc), { drivers: [], scenarios: [] }) } });
+  const table = (cols) => {
+    const bands = cols[0].r.bands.map(b => b.band);
+    return `<table><tr><th>Bande</th><th>Indicateur</th>${cols.map(c => `<th>${esc(c.name)}</th>`).join('')}</tr>${bands.map((b, k) => {
+      const v = cols.map(c => Object.assign({ spread: c.r.bands[k].p95 - c.r.bands[k].p5 }, c.r.bands[k]));
+      const line = (lab, key, d, higher) => {
+        const vals = v.map(x => x[key]), best = higher ? Math.max(...vals) : Math.min(...vals);
+        return `<td>${lab}</td>${vals.map(x => `<td class="${cols.length > 1 && x === best ? 'ok' : ''}">${fmt(x, d)}</td>`).join('')}`;
+      };
+      return `<tr><td rowspan="4"><b>${esc(b)}</b></td>${line('dans ±3 dB (%)', 'within3', 0, true)}</tr><tr>${line('écart-type (dB)', 'std', 1, false)}</tr><tr>${line('écart p5–p95 (dB)', 'spread', 1, false)}</tr><tr>${line('niveau médian (dB SPL)', 'median', 1, true)}</tr>`;
+    }).join('')}</table>
+    <p class="muted small">Zone : ${esc(cols[0].r.zone)}. ${cols[0].r.used_fdtd ? 'Basses fréquences en ondulatoire 3D (projet enregistré).' : 'Analytique seul.'} En vert : le meilleur. Le score principal est la part de la surface à ±3 dB de la médiane. SIMULÉ.</p>`;
+  };
+  $('#abNow').onclick = async () => { $('#abInfo').textContent = 'calcul…'; try { const r = await score(p); $('#abInfo').textContent = ''; $('#abRes').innerHTML = table([{ name: 'actuel', r }]); } catch (e) { $('#abInfo').textContent = 'Erreur : ' + e.message; } };
+  $('#abRun').onclick = async () => {
+    $('#abInfo').textContent = 'calcul…';
+    try {
+      const [a, b] = await Promise.all([score(p.scenarios[0]), score(p.scenarios[1])]);
+      $('#abInfo').textContent = '';
+      const g = k => a.bands[k].within3 - b.bands[k].within3, gl = a.bands.length - 1;
+      $('#abRes').innerHTML = `<p><b>${Math.abs(g(gl)) < 2 ? 'Équivalents' : (g(gl) > 0 ? 'A' : 'B') + ' plus uniforme'}</b> sur l'ensemble (${fmt(a.bands[gl].within3, 0)} % contre ${fmt(b.bands[gl].within3, 0)} % de la surface à ±3 dB).</p>` + table([{ name: 'A : ' + (p.scenarios[0].scenario_name || ''), r: a }, { name: 'B : ' + (p.scenarios[1].scenario_name || ''), r: b }]);
+    } catch (e) { $('#abInfo').textContent = 'Erreur : ' + e.message; }
+  };
+}
+// export des réglages
+function exportRows() {
+  const p = S.project, rows = [];
+  const fdesc = f => {
+    const al = { linkwitz_riley: 'Linkwitz-Riley', butterworth: 'Butterworth', bessel: 'Bessel' };
+    switch (f.type) {
+      case 'highpass': case 'lowpass': return [f.type === 'highpass' ? 'Passe-haut' : 'Passe-bas', f.fc, '', '', `${al[f.alignment] || f.alignment} ${f.order * 6} dB/oct (ordre ${f.order})`];
+      case 'peq': return ['Égaliseur paramétrique', f.fc, f.gain_db, f.q, ''];
+      case 'low_shelf': return ['Plateau grave', f.fc, f.gain_db, '', ''];
+      case 'high_shelf': return ['Plateau aigu', f.fc, f.gain_db, '', ''];
+      case 'allpass': return ['Passe-tout', f.fc, '', f.q ?? '', `ordre ${f.order}`];
+      case 'gain': return ['Gain', '', f.db, '', ''];
+      case 'delay_ms': return ['Délai', '', '', '', `${f.ms} ms`];
+      case 'invert': return ['Inversion', '', '', '', ''];
+      default: return [f.type, '', '', '', ''];
+    }
+  };
+  (p.outputs || []).forEach(o => {
+    const lim = S.limits?.outputs.find(l => l.id === o.id);
+    rows.push({ out: o.name, what: 'Sortie', fc: '', gain: o.gain_db, q: '', info: `délai ${fmt(o.delay_ms, 2)} ms · polarité ${o.invert ? 'inversée' : 'normale'}${o.mute ? ' · MUETTE' : ''}` });
+    o.filters.forEach(f => { const [w, fc, g, q, info] = fdesc(f); rows.push({ out: o.name, what: w, fc, gain: g, q, info }); });
+    if (lim && lim.headroom_db != null) rows.push({ out: o.name, what: 'Limiteur (RMS)', fc: '', gain: '', q: '', info: lim.threshold_dbu != null ? `${fmt(lim.threshold_dbu, 1)} dBu sortie processeur` : `${fmt(lim.sources[0]?.v_rms, 1)} V RMS / ${fmt(lim.sources[0]?.v_peak, 1)} V crête en sortie d'ampli` });
+  });
+  p.sources.filter(s => s.enabled && (s.delay_ms || s.invert || s.gain_db || s.filters?.length)).forEach(s => {
+    rows.push({ out: 'Caisson ' + s.name, what: 'Réglage propre', fc: '', gain: s.gain_db, q: '', info: `délai ${fmt(s.delay_ms, 2)} ms · polarité ${s.invert ? 'inversée' : 'normale'} · sortie ${outName(s.output_id)}` });
+    (s.filters || []).forEach(f => { const [w, fc, g, q, info] = fdesc(f); rows.push({ out: 'Caisson ' + s.name, what: w, fc, gain: g, q, info }); });
+  });
+  return rows;
+}
+function renderExport() {
+  const el = $('#toolExport');
+  el.innerHTML = `<h3>Export des réglages du processeur</h3>
+  <p class="muted small">Filtres, gains, délais, polarités et seuils de limiteurs (si calculés ci-dessus) de chaque sortie, plus les réglages propres aux caissons (subs cardioïdes…). Format neutre, à recopier dans n'importe quel processeur.</p>
+  <button id="exCsv">Tableau CSV</button> <button id="exTxt">Fiche texte</button> <button id="exJson">JSON</button>
+  <div id="exPrev" class="scroll"></div>`;
+  const rows = exportRows();
+  $('#exPrev').innerHTML = `<table><tr><th>Sortie</th><th>Élément</th><th>Fréquence (Hz)</th><th>Gain (dB)</th><th>Q</th><th>Détail</th></tr>${rows.map(r => `<tr><td>${esc(r.out)}</td><td>${esc(r.what)}</td><td>${r.fc === '' ? '' : fmt(r.fc, 1)}</td><td>${r.gain === '' || r.gain == null ? '' : fmt(r.gain, 1)}</td><td>${r.q === '' ? '' : fmt(r.q, 2)}</td><td>${esc(r.info)}</td></tr>`).join('')}</table>`;
+  const name = slug(S.project.name) + '_reglages_' + new Date().toISOString().slice(0, 10);
+  $('#exCsv').onclick = () => dl(name + '.csv', '﻿Sortie;Élément;Fréquence (Hz);Gain (dB);Q;Détail\n' + exportRows().map(r => [r.out, r.what, r.fc, r.gain, r.q, r.info].map(v => String(v ?? '').replace(/;/g, ',').replace(/\./g, typeof v === 'number' ? ',' : '.')).join(';')).join('\n'), 'text/csv');
+  $('#exTxt').onclick = () => {
+    const rs = exportRows(); let cur = '', t = `Réglages processeur — ${S.project.name}\nExport soundsim du ${new Date().toLocaleString('fr-FR')} (valeurs SIMULÉES, à valider en mesure)\n`;
+    rs.forEach(r => { if (r.out !== cur) { cur = r.out; t += `\n== ${cur} ==\n`; } t += `  ${r.what}${r.fc !== '' ? ' ' + fmt(r.fc, 1) + ' Hz' : ''}${r.gain !== '' && r.gain != null ? ' ' + fmt(r.gain, 1) + ' dB' : ''}${r.q !== '' ? ' Q ' + fmt(r.q, 2) : ''}${r.info ? ' — ' + r.info : ''}\n`; });
+    dl(name + '.txt', t);
+  };
+  $('#exJson').onclick = () => dl(name + '.json', JSON.stringify({ project: S.project.name, exported: new Date().toISOString(), outputs: S.project.outputs, sources: S.project.sources.map(s => ({ name: s.name, output: outName(s.output_id), delay_ms: s.delay_ms, invert: s.invert, gain_db: s.gain_db, filters: s.filters })), limiters: S.limits?.outputs ?? null }, null, 2), 'application/json');
+}
+
+// ---------------- mode chantier ----------------
+function mdToHtml(md) {
+  const lines = md.split('\n'); let h = '', inT = false, inL = false;
+  const inl = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/_(.+?)_$/g, '<i>$1</i>');
+  for (const l of lines) {
+    if (l.startsWith('|')) { if (/^\|[-| ]+\|$/.test(l)) continue; const c = l.slice(1, -1).split('|').map(x => x.trim()); h += (inT ? '' : '<table>') + '<tr>' + c.map(x => `<td>${inl(x)}</td>`).join('') + '</tr>'; inT = true; continue; }
+    if (inT) { h += '</table>'; inT = false; }
+    if (l.startsWith('- ')) { h += (inL ? '' : '<ul>') + `<li>${inl(l.slice(2))}</li>`; inL = true; continue; }
+    if (inL) { h += '</ul>'; inL = false; }
+    if (l.startsWith('## ')) h += `<h3>${inl(l.slice(3))}</h3>`; else if (l.startsWith('# ')) h += `<h3>${inl(l.slice(2))}</h3>`; else if (l.trim()) h += `<p>${inl(l)}</p>`;
+  }
+  return h + (inT ? '</table>' : '') + (inL ? '</ul>' : '');
+}
+async function showBuild(c) {
+  const el = $('#buildBox'); if (!el) return;
+  const o = S.buildOpt || (S.buildOpt = { thickness_mm: 18, density: 680, material: 'contreplaqué bouleau', bracing_pct: 3 });
+  el.innerHTML = `<h3>Mode chantier</h3><div class="grid">
+    <label>Épaisseur <span class="unit">mm</span><input type="number" step="1" id="bdT" value="${o.thickness_mm}"></label>
+    <label>Matériau<select id="bdM">${[['contreplaqué bouleau', 680], ['contreplaqué peuplier', 450], ['MDF', 750], ['OSB', 620]].map(([n, d]) => `<option value="${n}|${d}" ${o.material === n ? 'selected' : ''}>${n} (${d} kg/m³)</option>`).join('')}</select></label>
+    <label>Renforts <span class="unit">% du volume</span><input type="number" step="0.5" id="bdB" value="${o.bracing_pct}"></label></div>
+    <p><button id="bdGo" class="primary">Générer la fiche</button> <button id="bdMd" disabled>Télécharger la fiche (.md)</button> <button id="bdCsv" disabled>Liste de débit (.csv)</button></p><div id="bdOut"></div>`;
+  $('#bdGo').onclick = async () => {
+    const [m, d] = $('#bdM').value.split('|');
+    Object.assign(o, { thickness_mm: +$('#bdT').value, material: m, density: +d, bracing_pct: +$('#bdB').value });
+    try {
+      const r = await api(`/projects/${S.pid}/build/${c.id}`, { json: { project: S.project, options: o } });
+      $('#bdOut').innerHTML = `<div class="sheet">${mdToHtml(r.markdown)}</div>`;
+      const base = slug(c.name) + '_fiche_fabrication';
+      $('#bdMd').disabled = false; $('#bdCsv').disabled = false;
+      $('#bdMd').onclick = () => dl(base + '.md', r.markdown, 'text/markdown');
+      $('#bdCsv').onclick = () => dl(base + '_debit.csv', '﻿' + r.csv, 'text/csv');
+    } catch (e) { $('#bdOut').textContent = 'Erreur : ' + e.message; }
+  };
+}
 async function refreshFdtd() {
   if (!S.pid) return;
   const r = await api(`/projects/${S.pid}/fdtd`);

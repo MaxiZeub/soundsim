@@ -183,6 +183,10 @@ async fn main() {
         .route("/projects/{id}/points", post(points_ep))
         .route("/projects/{id}/map", post(map_ep))
         .route("/projects/{id}/ir", post(ir_ep))
+        .route("/projects/{id}/align", post(align_ep))
+        .route("/projects/{id}/build/{cid}", post(build_ep))
+        .route("/projects/{id}/limits", post(limits_ep))
+        .route("/projects/{id}/score", post(score_ep))
         .route("/projects/{id}/fdtd", post(fdtd_start).get(fdtd_status))
         .route("/projects/{id}/snapshots", get(snapshots_ep))
         .route("/projects/{id}/stl", post(upload_stl))
@@ -459,6 +463,79 @@ async fn ir_ep(State(st): State<AppState>, Path(id): Path<String>, Json(r): Json
     let ir = tokio::task::spawn_blocking(move || system::point_ir(&p, fd.as_deref(), pos, li, fs, n)).await.map_err(bad)?.map_err(bad)?;
     let b: Vec<u8> = ir.iter().flat_map(|x| x.to_le_bytes()).collect();
     Ok(Json(json!({"fs": fs, "n": n, "ir": base64::engine::general_purpose::STANDARD.encode(b)})).into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct ToolReq {
+    project: Option<Project>,
+    /// points d'écoute retenus (vide = tous)
+    #[serde(default)]
+    listeners: Vec<usize>,
+}
+impl AppState {
+    fn req_project(&self, id: &str, p: Option<Project>) -> Result<Project, (StatusCode, String)> {
+        match p {
+            Some(mut p) => {
+                p.drivers = self.library();
+                p.migrate();
+                Ok(p)
+            }
+            None => self.load_project(id),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct BuildReq {
+    project: Option<Project>,
+    #[serde(default)]
+    options: soundsim_core::build::BuildOptions,
+}
+
+/// Mode chantier : fiche de fabrication, liste de débit (CSV) et fiche Markdown d'un caisson.
+async fn build_ep(State(st): State<AppState>, Path((id, cid)): Path<(String, String)>, Json(r): Json<BuildReq>) -> ApiResult {
+    let p = st.req_project(&id, r.project)?;
+    let cab = p.cabinets.iter().find(|c| c.id == cid).ok_or_else(|| bad("caisson introuvable"))?;
+    let ts = p.drivers.iter().find(|d| d.id == cab.driver_id).and_then(|d| d.complete().ok());
+    let b = soundsim_core::build::build_sheet(cab, ts.as_ref(), &r.options);
+    let md = soundsim_core::build::sheet_markdown(&b, &format!("soundsim {}", env!("CARGO_PKG_VERSION")));
+    let csv = soundsim_core::build::cut_list_csv(&b);
+    Ok(Json(json!({"sheet": b, "markdown": md, "csv": csv})).into_response())
+}
+
+/// Alignement automatique des voies (délais, polarités) aux points d'écoute.
+async fn align_ep(State(st): State<AppState>, Path(id): Path<String>, Json(r): Json<ToolReq>) -> ApiResult {
+    let p = st.req_project(&id, r.project)?;
+    let fd = st.fdtd_for(&id, &p);
+    let res = tokio::task::spawn_blocking(move || soundsim_core::tools::align(&p, fd.as_deref(), &r.listeners)).await.map_err(bad)?.map_err(bad)?;
+    Ok(Json(res).into_response())
+}
+
+/// SPL max réel et seuils de limiteurs par voie.
+async fn limits_ep(State(st): State<AppState>, Path(id): Path<String>, Json(r): Json<ToolReq>) -> ApiResult {
+    let p = st.req_project(&id, r.project)?;
+    let fd = st.fdtd_for(&id, &p);
+    let res = tokio::task::spawn_blocking(move || soundsim_core::tools::limits(&p, fd.as_deref(), &r.listeners)).await.map_err(bad)?.map_err(bad)?;
+    Ok(Json(res).into_response())
+}
+
+/// Score d'uniformité sur la piste (zones de public, sinon tout le sol) par bande.
+async fn score_ep(State(st): State<AppState>, Path(id): Path<String>, Json(r): Json<ToolReq>) -> ApiResult {
+    let p = st.req_project(&id, r.project)?;
+    let fd = st.fdtd_for(&id, &p);
+    let used_fdtd = fd.is_some();
+    let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let freqs = vec![31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0, 500.0, 630.0, 800.0, 1000.0, 1250.0, 1600.0, 2000.0, 2500.0, 3150.0, 4000.0, 5000.0, 6300.0, 8000.0, 10000.0, 12500.0, 16000.0];
+        let bands = p.bands();
+        let m = system::spl_map(&p, fd.as_deref(), &freqs, &bands)?;
+        let mask = soundsim_core::tools::map_mask(&p, m.nx, m.ny, m.step);
+        let u: Vec<_> = m.bands.iter().map(|(n, v)| soundsim_core::tools::uniformity(n, v, &mask)).collect();
+        Ok(json!({"bands": u, "used_fdtd": used_fdtd, "zone": if p.audience.iter().any(|c| c.zone.is_some()) { "zones de public" } else { "tout le sol (hors 1 m autour des caissons)" }}))
+    })
+    .await
+    .map_err(bad)?
+    .map_err(bad)?;
+    Ok(Json(res).into_response())
 }
 
 /// Matériel de calcul détecté (pour vérifier le passage de la Tesla P4 au conteneur).

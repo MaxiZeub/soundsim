@@ -49,6 +49,9 @@ pub struct Output {
     /// couleur d'affichage (#rrggbb), facultative
     #[serde(default)]
     pub color: String,
+    /// gain de l'ampli de cette voie (dB), pour exprimer les seuils de limiteur en dBu
+    #[serde(default)]
+    pub amp_gain_db: Option<f64>,
 }
 
 impl Output {
@@ -128,7 +131,7 @@ impl Environment {
             Environment::Outdoor { size, .. } | Environment::Room { size, .. } => *size,
         }
     }
-    fn atmos(&self) -> Atmos {
+    pub fn atmos(&self) -> Atmos {
         match self {
             Environment::Outdoor { temp_c, rh, .. } | Environment::Room { temp_c, rh, .. } => Atmos { temp_c: *temp_c, rh: *rh },
         }
@@ -178,6 +181,9 @@ pub struct Project {
     /// public : zones remplies et personnes placées une à une
     #[serde(default)]
     pub audience: Vec<Crowd>,
+    /// scénarios mémorisés pour la comparaison A/B (copies du projet, sans leurs propres scénarios)
+    #[serde(default)]
+    pub scenarios: Vec<serde_json::Value>,
 }
 
 /// Public. Une zone rectangulaire remplie à une densité donnée (grille légèrement aléatoire,
@@ -377,6 +383,10 @@ pub struct PointResult {
     pub total_phase: Vec<f64>,
     /// par source
     pub sources: Vec<(String, Vec<f64>)>,
+}
+
+pub fn h_source_pub(p: &Project, s: &Prepared, fd: Option<&FdtdSet>, pos: [f64; 3], li: Option<usize>, f: f64, atm: &Atmos) -> C64 {
+    h_source(p, s, fd, pos, li, f, atm)
 }
 
 fn h_source(p: &Project, s: &Prepared, fd: Option<&FdtdSet>, pos: [f64; 3], li: Option<usize>, f: f64, atm: &Atmos) -> C64 {
@@ -682,7 +692,7 @@ impl Project {
                 Some(id) => id,
                 None => {
                     let n = outs.len() + 1;
-                    outs.push(Output { id: format!("out{n}"), name: format!("Sortie {n}"), filters: s.filters.clone(), gain_db: 0.0, delay_ms: 0.0, invert: false, mute: false, color: String::new() });
+                    outs.push(Output { id: format!("out{n}"), name: format!("Sortie {n}"), filters: s.filters.clone(), gain_db: 0.0, delay_ms: 0.0, invert: false, mute: false, color: String::new(), amp_gain_db: None });
                     format!("out{n}")
                 }
             };

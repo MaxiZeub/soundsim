@@ -79,7 +79,7 @@ pub fn dub_project() -> Project {
         id: id.into(), name: name.into(), cabinet_id: cab.into(), position: pos, azimuth_deg: 0.0, elevation_deg: 0.0,
         volts: 2.83, amp_vmax: amp, output_id: Some(out.into()), filters: vec![], gain_db: 0.0, delay_ms: 0.0, invert: false, enabled: true,
     };
-    let out = |id: &str, name: &str, f: Vec<Filter>, color: &str| Output { id: id.into(), name: name.into(), filters: f, gain_db: 0.0, delay_ms: 0.0, invert: false, mute: false, color: color.into() };
+    let out = |id: &str, name: &str, f: Vec<Filter>, color: &str| Output { id: id.into(), name: name.into(), filters: f, gain_db: 0.0, delay_ms: 0.0, invert: false, mute: false, color: color.into(), amp_gain_db: None };
     Project {
         name: "Sound system dub — plein air".into(),
         notes: "Pré-rempli avec le système actuel : 4 sorties de processeur en Linkwitz-Riley 24 dB/oct. Niveaux à 2,83 V par source.".into(),
@@ -148,6 +148,7 @@ pub fn dub_project() -> Project {
         obstacles: Vec::<Obstacle>::new(),
         // public debout devant le système (1,5 pers./m²)
         audience: vec![Crowd { name: "Public".into(), zone: Some([4.0, 5.0, 16.0, 22.0]), density: 1.5, positions: vec![], height: 1.75, absorption: 0.5 }],
+        scenarios: vec![],
     }
 }
 
