@@ -55,14 +55,20 @@ pub fn dub_project() -> Project {
     let hog = |id: &str, name: &str, drv: &str| Cabinet {
         id: id.into(), name: name.into(), driver_id: drv.into(),
         speaker: Speaker {
+            // Hog Scoop (S. Ercegović 2006), plan 950 × 986 × 636 mm, intérieur 600 mm :
+            // zone sous le HP (392 mm) → couloir bas (345 mm) → bouche avant (≈ 640 mm), chemin ≈ 1,05 m
             enclosure: Enclosure::FrontHorn {
-                v_rear: 0.25, v_front: 0.02,
-                segments: vec![HornSegment { length: 0.80, s_in: 0.12, s_out: 0.55, flare: Flare::Con }],
+                v_rear: 0.10, v_front: 0.01,
+                segments: vec![
+                    HornSegment { length: 0.40, s_in: 0.12, s_out: 0.60 * 0.392, flare: Flare::Lin },
+                    HornSegment { length: 0.35, s_in: 0.60 * 0.392, s_out: 0.60 * 0.345, flare: Flare::Lin },
+                    HornSegment { length: 0.30, s_in: 0.60 * 0.345, s_out: 0.60 * 0.64, flare: Flare::Con },
+                ],
             },
             n_drivers: 1, wiring: Wiring::Parallel,
         },
-        size: [0.65, 0.80, 0.75], stl: None,
-        notes: "Hog Scoop : géométrie ESTIMÉE (pavillon conique 0,80 m, gorge 1200 cm², bouche 0,55 m², chambre AR 250 L, AV 20 L). À remplacer par les vraies cotes.".into(),
+        size: [0.636, 0.95, 0.986], stl: None,
+        notes: "Hog Scoop d'après le plan (950 × 986 × 636). Chemin et volumes LUS sur le plan, à confirmer : chambre AR ≈ 100 L, chemin ≈ 1,05 m, bouche ≈ 600 × 640 mm.".into(),
         measured: None,
     };
     let x0 = 10.0;
@@ -104,13 +110,13 @@ pub fn dub_project() -> Project {
             },
         ],
         sources: vec![
-            src("s1", "Sub Hog Thomann (DCX 1)", "hog-thomann", [x0 - 0.35, 2.0, 0.375], lr(Some(35.0), Some(90.0)), None),
-            src("s2", "Sub Hog RCF (DCX 2)", "hog-rcf", [x0 + 0.35, 2.0, 0.375], lr(Some(35.0), Some(90.0)), None),
-            src("s3", "HD15 gauche (DCX 3)", "hd15", [x0 - 0.3, 2.0, 1.06], lr(Some(90.0), Some(180.0)), None),
-            src("s4", "HD15 droite (DCX 3)", "hd15", [x0 + 0.3, 2.0, 1.06], lr(Some(90.0), Some(180.0)), None),
-            src("s5", "12\" V3 gauche (DCX 4)", "c12v3", [x0 - 0.3, 2.0, 1.71], lr(Some(180.0), Some(1200.0)), Some(40.0)),
-            src("s6", "12\" V3 droite (DCX 4)", "c12v3", [x0 + 0.3, 2.0, 1.71], lr(Some(180.0), Some(1200.0)), Some(40.0)),
-            src("s7", "Top v2 (DCX 5)", "top2", [x0, 2.0, 2.25], lr(Some(1200.0), None), None),
+            src("s1", "Sub Hog Thomann (DCX 1)", "hog-thomann", [x0 - 0.33, 2.0, 0.49], lr(Some(35.0), Some(90.0)), None),
+            src("s2", "Sub Hog RCF (DCX 2)", "hog-rcf", [x0 + 0.33, 2.0, 0.49], lr(Some(35.0), Some(90.0)), None),
+            src("s3", "HD15 gauche (DCX 3)", "hd15", [x0 - 0.3, 2.0, 1.30], lr(Some(90.0), Some(180.0)), None),
+            src("s4", "HD15 droite (DCX 3)", "hd15", [x0 + 0.3, 2.0, 1.30], lr(Some(90.0), Some(180.0)), None),
+            src("s5", "12\" V3 gauche (DCX 4)", "c12v3", [x0 - 0.3, 2.0, 1.95], lr(Some(180.0), Some(1200.0)), Some(40.0)),
+            src("s6", "12\" V3 droite (DCX 4)", "c12v3", [x0 + 0.3, 2.0, 1.95], lr(Some(180.0), Some(1200.0)), Some(40.0)),
+            src("s7", "Top v2 (DCX 5)", "top2", [x0, 2.0, 2.47], lr(Some(1200.0), None), None),
         ],
         environment: Environment::Outdoor { size: [20.0, 30.0, 8.0], ground_absorption: 0.1, temp_c: 20.0, rh: 60.0 },
         listeners: vec![
