@@ -8,7 +8,7 @@ Logiciel auto-hébergé de simulation de caissons et de sound system, écrit en 
 
 | Domaine | Méthode | Précision attendue |
 |---|---|---|
-| Caisson seul : clos, bass-reflex, passe-bande 4, pavillon avant (type Hornresp) | Thiele-Small + matrices de transfert (onde plane, Webster) | ±1–2 dB vs Hornresp (validé sur le 12" V3 : 105,6 dB / 2,83 V, identique au modèle Python) |
+| Caisson seul : clos, bass-reflex, passe-bande 4, pavillon avant, tapped horn (type Hornresp) | Thiele-Small + matrices de transfert (onde plane, Webster) | ±1–2 dB vs Hornresp (validé sur le 12" V3 : 105,6 dB / 2,83 V, identique au modèle Python) |
 | Filtres processeur (DCX2496) | LR 12/24/48, Butterworth, Bessel, PEQ, plateaux, gain, délai, polarité | exact |
 | Système : sommation des voies, interférences, alignement | somme complexe des sources (réponse × filtres × propagation) | dépend des modèles de caissons |
 | Propagation 3D basses fréquences : modes de salle, interférences, diffraction par les caissons et obstacles | **FDTD 3D** (équation des ondes, schéma SLF 7 points, parois à impédance de Kowalczyk–van Walstijn, couches absorbantes pour le plein air) | validé : champ libre ±1 dB, premier mode de salle à ±1,5 Hz, plein air ±1,5 dB à 25 m |

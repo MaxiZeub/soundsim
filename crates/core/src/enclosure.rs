@@ -53,6 +53,14 @@ pub enum Enclosure {
     Bandpass4 { v_rear: f64, v_front: f64, port_area: f64, fb: f64, #[serde(default = "ql_default")] ql: f64 },
     /// Pavillon avant (type Hornresp) : chambre arrière close, chambre avant, pavillon par segments
     FrontHorn { v_rear: f64, v_front: f64, segments: Vec<HornSegment> },
+    /// Pavillon « tapped horn » : arrière du cône à la gorge (avec chambre v_throat),
+    /// avant du cône injecté au point P ; segments_1 = gorge → P, segments_2 = P → bouche
+    TappedHorn {
+        #[serde(default)]
+        v_throat: f64,
+        segments_1: Vec<HornSegment>,
+        segments_2: Vec<HornSegment>,
+    },
 }
 fn ql_default() -> f64 {
     7.0
@@ -132,6 +140,10 @@ impl Speaker {
             Enclosure::FrontHorn { segments, .. } => Some(freqs.iter().map(|f| horn_tmatrix(segments, *f)).collect()),
             _ => None,
         };
+        let th_mats: Option<Vec<([C64; 4], [C64; 4])>> = match &self.enclosure {
+            Enclosure::TappedHorn { segments_1, segments_2, .. } => Some(freqs.iter().map(|f| (horn_tmatrix(segments_1, *f), horn_tmatrix(segments_2, *f))).collect()),
+            _ => None,
+        };
         let comp = |v: f64| v / (RHO * C0 * C0); // compliance acoustique
         for (fi, &f) in freqs.iter().enumerate() {
             let w = 2.0 * PI * f;
@@ -182,6 +194,22 @@ impl Speaker {
                     let zr = 1.0 / (jw * comp(*v_rear).max(1e-9));
                     (par(zt, zfc), zr, Rad::Horn { zt, c: m[2], d: m[3], zm, area: s_mouth })
                 }
+                Enclosure::TappedHorn { v_throat, segments_1, segments_2 } => {
+                    let (m1, m2) = th_mats.as_ref().unwrap()[fi];
+                    let s_mouth = segments_2.last().or(segments_1.last()).map(|s| s.s_out).unwrap_or(sdn);
+                    let zm = zrad_piston(s_mouth, f);
+                    let one = C64::new(1.0, 0.0);
+                    // impédance d'entrée de la section 2 vue du point P
+                    let z2 = (m2[0] * zm + m2[1]) / (m2[2] * zm + m2[3]);
+                    let yrc = jw * comp(*v_throat);
+                    // débit U1 (section 1, vers P) pour un débit cône U = 1
+                    let u1 = -(one + m1[2] * z2 + yrc * m1[0] * z2) / (m1[2] * z2 + m1[3] + yrc * (m1[0] * z2 + m1[1]));
+                    let pp = z2 * (u1 + one);
+                    let p0 = m1[0] * pp + m1[1] * u1;
+                    let za = pp - p0; // charge acoustique nette (avant − arrière) par unité de débit
+                    let um = (u1 + one) / (m2[2] * zm + m2[3]); // débit bouche par unité de U
+                    (za, C64::new(0.0, 0.0), Rad::Tapped { um, area: s_mouth })
+                }
             };
             let zm_tot = zmd + (zaf + zab) * (n * sd * sd);
             let zin = ze + ts.bl * ts.bl / zm_tot; // par HP
@@ -199,11 +227,13 @@ impl Speaker {
                     let ut = pt / zt;
                     (ut / (c * zm + d), None)
                 }
+                Rad::Tapped { um, .. } => (ucone * um, None),
             };
             let area = match kind {
                 Rad::Cone => sdn,
                 Rad::Port { area, cone, .. } => if cone { sdn } else { area },
                 Rad::Horn { area, .. } => area,
+                Rad::Tapped { area, .. } => area,
             };
             out.radiating_area = area;
             let p_free = jw * RHO * utot / (4.0 * PI); // 1 m, 4π
@@ -248,6 +278,7 @@ enum Rad {
     Cone,
     Port { zb: C64, zp: C64, sign: f64, cone: bool, area: f64 },
     Horn { zt: C64, c: C64, d: C64, zm: C64, area: f64 },
+    Tapped { um: C64, area: f64 },
 }
 
 fn par(a: C64, b: C64) -> C64 {
@@ -320,5 +351,17 @@ mod tests {
         let r = sp.simulate(&ts, &fr, 2.83, None);
         let m: f64 = r.spl.iter().sum::<f64>() / r.spl.len() as f64;
         assert!((m - 105.6).abs() < 1.0, "moyenne {m}");
+    }
+    #[test]
+    fn tapped_horn_reduces_to_front_horn_when_p_is_at_throat() {
+        // avec segments_1 très court et fermé, un tapped horn doit ressembler à un pavillon avant à petite chambre AR
+        let ts = d12();
+        let segs = vec![HornSegment { length: 0.6, s_in: 0.05, s_out: 0.3, flare: Flare::Exp }];
+        let fr = vec![150.0, 300.0, 600.0];
+        let fh = Speaker { enclosure: Enclosure::FrontHorn { v_rear: 0.03, v_front: 1e-6, segments: segs.clone() }, n_drivers: 1, wiring: Wiring::Parallel }.simulate(&ts, &fr, 2.83, None);
+        let th = Speaker { enclosure: Enclosure::TappedHorn { v_throat: 0.03, segments_1: vec![HornSegment { length: 1e-4, s_in: 1e-6, s_out: 1e-6, flare: Flare::Lin }], segments_2: segs }, n_drivers: 1, wiring: Wiring::Parallel }.simulate(&ts, &fr, 2.83, None);
+        for i in 0..fr.len() {
+            assert!((fh.spl[i] - th.spl[i]).abs() < 1.0, "{} : {} vs {}", fr[i], fh.spl[i], th.spl[i]);
+        }
     }
 }

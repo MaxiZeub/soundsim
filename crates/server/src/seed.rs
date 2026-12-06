@@ -55,20 +55,25 @@ pub fn dub_project() -> Project {
     let hog = |id: &str, name: &str, drv: &str| Cabinet {
         id: id.into(), name: name.into(), driver_id: drv.into(),
         speaker: Speaker {
-            // Hog Scoop (S. Ercegović 2006), plan 950 × 986 × 636 mm, intérieur 600 mm :
-            // zone sous le HP (392 mm) → couloir bas (345 mm) → bouche avant (≈ 640 mm), chemin ≈ 1,05 m
-            enclosure: Enclosure::FrontHorn {
-                v_rear: 0.10, v_front: 0.01,
-                segments: vec![
-                    HornSegment { length: 0.40, s_in: 0.12, s_out: 0.60 * 0.392, flare: Flare::Lin },
-                    HornSegment { length: 0.35, s_in: 0.60 * 0.392, s_out: 0.60 * 0.345, flare: Flare::Lin },
-                    HornSegment { length: 0.30, s_in: 0.60 * 0.345, s_out: 0.60 * 0.64, flare: Flare::Con },
+            // Hog Scoop (S. Ercegović 2006) = tapped horn replié, plans « cabinet parts » :
+            // arrière du HP dans le coin A–B, chemin B → br1 → br2 → br3 (paroi I) → sol K → br4,
+            // avant du HP débouche dans br4, bouche = face droite ouverte 950 × 600 mm. Largeur intérieure 600 mm.
+            enclosure: Enclosure::TappedHorn {
+                v_throat: 0.03,
+                segments_1: vec![
+                    HornSegment { length: 0.30, s_in: 0.60 * 0.25, s_out: 0.60 * 0.125, flare: Flare::Lin },
+                    HornSegment { length: 0.45, s_in: 0.60 * 0.14, s_out: 0.60 * 0.15, flare: Flare::Lin },
+                    HornSegment { length: 0.45, s_in: 0.60 * 0.15, s_out: 0.60 * 0.17, flare: Flare::Lin },
+                    HornSegment { length: 0.70, s_in: 0.60 * 0.175, s_out: 0.60 * 0.27, flare: Flare::Lin },
+                    HornSegment { length: 0.45, s_in: 0.60 * 0.27, s_out: 0.60 * 0.345, flare: Flare::Lin },
+                    HornSegment { length: 0.35, s_in: 0.60 * 0.345, s_out: 0.60 * 0.42, flare: Flare::Lin },
                 ],
+                segments_2: vec![HornSegment { length: 0.25, s_in: 0.60 * 0.42, s_out: 0.60 * 0.95, flare: Flare::Con }],
             },
             n_drivers: 1, wiring: Wiring::Parallel,
         },
         size: [0.636, 0.95, 0.986], stl: None,
-        notes: "Hog Scoop d'après le plan (950 × 986 × 636). Chemin et volumes LUS sur le plan, à confirmer : chambre AR ≈ 100 L, chemin ≈ 1,05 m, bouche ≈ 600 × 640 mm.".into(),
+        notes: "Hog Scoop (tapped horn) d'après les plans 950 × 986 × 636 : chemin ≈ 2,7 m, chambre de gorge ≈ 30 L, bouche 950 × 600. Sections LUES sur le plan (±15 %), à affiner.".into(),
         measured: None,
     };
     let x0 = 10.0;

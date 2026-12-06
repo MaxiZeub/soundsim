@@ -255,7 +255,14 @@ const ENC = {
   vented: { label: 'Bass-reflex', f: [['vb', 'Volume', 'L', 1e3], ['port_area', 'Section évent', 'cm²', 1e4], ['fb', 'Accord Fb', 'Hz', 1], ['port_length', 'ou longueur évent', 'cm', 100], ['ql', 'Pertes QL', '', 1]] },
   bandpass4: { label: 'Passe-bande 4e ordre', f: [['v_rear', 'Chambre AR', 'L', 1e3], ['v_front', 'Chambre AV', 'L', 1e3], ['port_area', 'Section évent', 'cm²', 1e4], ['fb', 'Accord', 'Hz', 1], ['ql', 'Pertes QL', '', 1]] },
   front_horn: { label: 'Pavillon avant', f: [['v_rear', 'Chambre AR', 'L', 1e3], ['v_front', 'Chambre AV', 'L', 1e3]] },
+  tapped_horn: { label: 'Tapped horn (pavillon replié, arrière à la gorge)', f: [['v_throat', 'Chambre de gorge', 'L', 1e3]] },
 };
+const FL = { exp: 'exponentiel', con: 'conique', lin: 'section linéaire' };
+function segTable(key, segs, title) {
+  return `<h3>${title}</h3><table><tr><th>Longueur cm</th><th>Section entrée cm²</th><th>Section sortie cm²</th><th>Évasement</th><th></th></tr>
+    ${segs.map((s, i) => `<tr><td><input type="number" step="any" data-sk="${key}" data-seg="${i}" data-k="length" data-f="100" value="${fmt(s.length * 100, 1)}"></td><td><input type="number" step="any" data-sk="${key}" data-seg="${i}" data-k="s_in" data-f="1e4" value="${fmt(s.s_in * 1e4, 0)}"></td><td><input type="number" step="any" data-sk="${key}" data-seg="${i}" data-k="s_out" data-f="1e4" value="${fmt(s.s_out * 1e4, 0)}"></td>
+    <td><select data-sk="${key}" data-seg="${i}" data-k="flare">${Object.entries(FL).map(([f, l]) => `<option value="${f}" ${s.flare === f ? 'selected' : ''}>${l}</option>`).join('')}</select></td><td><button data-sk="${key}" data-segdel="${i}">✕</button></td></tr>`).join('')}</table><button data-segadd="${key}">Ajouter un tronçon</button>`;
+}
 function renderCabs() {
   const p = S.project; if (!p) return;
   if (!S.cab || !p.cabinets.find(c => c.id === S.cab)) S.cab = p.cabinets[0]?.id;
@@ -281,9 +288,8 @@ function renderCabEdit() {
     ${def.f.map(([k, l, u, f]) => `<label>${l} <span class="unit">${u}</span><input type="number" step="any" data-e="${k}" data-f="${f}" value="${e[k] != null ? +(e[k] * f).toPrecision(5) : ''}"></label>`).join('')}
     ${['Largeur', 'Profondeur', 'Hauteur'].map((l, i) => `<label>${l} <span class="unit">cm</span><input type="number" step="0.1" data-size="${i}" value="${fmt(c.size[i] * 100, 1)}"></label>`).join('')}
   </div>
-  ${e.type === 'front_horn' ? `<h3>Pavillon (de la gorge à la bouche)</h3><table id="segT"><tr><th>Longueur cm</th><th>Section entrée cm²</th><th>Section sortie cm²</th><th>Évasement</th><th></th></tr>
-    ${e.segments.map((s, i) => `<tr><td><input type="number" step="any" data-seg="${i}" data-k="length" data-f="100" value="${fmt(s.length * 100, 1)}"></td><td><input type="number" step="any" data-seg="${i}" data-k="s_in" data-f="1e4" value="${fmt(s.s_in * 1e4, 0)}"></td><td><input type="number" step="any" data-seg="${i}" data-k="s_out" data-f="1e4" value="${fmt(s.s_out * 1e4, 0)}"></td>
-    <td><select data-seg="${i}" data-k="flare">${['exp', 'con', 'lin'].map(f => `<option value="${f}" ${s.flare === f ? 'selected' : ''}>${{ exp: 'exponentiel', con: 'conique', lin: 'section linéaire' }[f]}</option>`).join('')}</select></td><td><button data-segdel="${i}">✕</button></td></tr>`).join('')}</table><button id="segAdd">Ajouter un tronçon</button>` : ''}
+  ${e.type === 'front_horn' ? segTable('segments', e.segments, 'Pavillon (de la gorge à la bouche)') : ''}
+  ${e.type === 'tapped_horn' ? segTable('segments_1', e.segments_1, "Section 1 : de la gorge (arrière du HP) jusqu'au point où débouche l'avant du HP") + segTable('segments_2', e.segments_2, "Section 2 : de l'avant du HP jusqu'à la bouche") : ''}
   <p class="small">${c.measured ? `<span class="ok">Réponse imposée par une courbe (${c.measured.freqs.length} points) : le modèle TS est ignoré.</span> <button id="measDel">Retirer la courbe</button>` : ''}
   <label class="file" style="display:inline-block">Remplacer par une courbe mesurée (.frd, REW, 2,83 V / 1 m)<input type="file" id="measIn"></label>
   <label class="file" style="display:inline-block">Modèle 3D STL (obstacle pour le calcul 3D)<input type="file" id="stlIn" accept=".stl"></label> ${c.stl ? `<span class="pill">${esc(c.stl)}</span>` : ''}</p>
@@ -296,12 +302,12 @@ function renderCabEdit() {
   $$('[data-size]', el).forEach(i => i.onchange = () => { c.size[+i.dataset.size] = +i.value / 100; markDirty(); build3dScene(); });
   $('[data-etype]', el).onchange = ev => {
     const t = ev.target.value, n = { type: t };
-    const dflt = { sealed: { vb: 0.08, ql: 7 }, vented: { vb: 0.12, port_area: 0.03, fb: 45, ql: 7 }, bandpass4: { v_rear: 0.06, v_front: 0.08, port_area: 0.03, fb: 60, ql: 7 }, front_horn: { v_rear: 0.05, v_front: 0.004, segments: [{ length: 0.6, s_in: 0.05, s_out: 0.3, flare: 'exp' }] } }[t] || {};
+    const dflt = { sealed: { vb: 0.08, ql: 7 }, vented: { vb: 0.12, port_area: 0.03, fb: 45, ql: 7 }, bandpass4: { v_rear: 0.06, v_front: 0.08, port_area: 0.03, fb: 60, ql: 7 }, front_horn: { v_rear: 0.05, v_front: 0.004, segments: [{ length: 0.6, s_in: 0.05, s_out: 0.3, flare: 'exp' }] }, tapped_horn: { v_throat: 0.02, segments_1: [{ length: 2.0, s_in: 0.06, s_out: 0.2, flare: 'lin' }], segments_2: [{ length: 0.3, s_in: 0.2, s_out: 0.5, flare: 'con' }] } }[t] || {};
     c.speaker.enclosure = { ...n, ...dflt }; renderCabEdit(); upd();
   };
-  $$('[data-seg]', el).forEach(i => i.onchange = () => { const s = e.segments[+i.dataset.seg]; s[i.dataset.k] = i.dataset.k === 'flare' ? i.value : +i.value / +i.dataset.f; upd(); });
-  $$('[data-segdel]', el).forEach(b => b.onclick = () => { e.segments.splice(+b.dataset.segdel, 1); renderCabEdit(); upd(); });
-  if ($('#segAdd')) $('#segAdd').onclick = () => { const l = e.segments[e.segments.length - 1]; e.segments.push({ length: 0.2, s_in: l ? l.s_out : 0.05, s_out: (l ? l.s_out : 0.05) * 2, flare: 'exp' }); renderCabEdit(); upd(); };
+  $$('[data-seg]', el).forEach(i => i.onchange = () => { const s = e[i.dataset.sk][+i.dataset.seg]; s[i.dataset.k] = i.dataset.k === 'flare' ? i.value : +i.value / +i.dataset.f; upd(); });
+  $$('[data-segdel]', el).forEach(b => b.onclick = () => { e[b.dataset.sk].splice(+b.dataset.segdel, 1); renderCabEdit(); upd(); });
+  $$('[data-segadd]', el).forEach(b => b.onclick = () => { const a = e[b.dataset.segadd], l = a[a.length - 1]; a.push({ length: 0.2, s_in: l ? l.s_out : 0.05, s_out: (l ? l.s_out : 0.05) * 2, flare: 'exp' }); renderCabEdit(); upd(); });
   if ($('#measDel')) $('#measDel').onclick = () => { c.measured = null; renderCabEdit(); upd(); };
   $('#measIn').onchange = async ev => { const f = ev.target.files[0]; if (!f) return; try { c.measured = await api('/curve/parse', { method: 'POST', body: await f.text() }); renderCabEdit(); upd(); } catch (err) { toast('Erreur : ' + err.message); } };
   $('#stlIn').onchange = async ev => {
