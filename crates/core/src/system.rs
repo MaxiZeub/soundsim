@@ -1,0 +1,427 @@
+//! Projet complet : bibliothèque HP, caissons, sources placées (voies DCX), environnement,
+//! points d'écoute, cartes SPL. Combine propagation analytique (images) et FDTD (basses fréquences).
+use crate::driver::Driver;
+use crate::enclosure::{Speaker, SpeakerResponse};
+use crate::fdtd::{Face, FdtdConfig, FdtdResult, Material, Obstacle, Scene};
+use crate::field::{aim_vector, transfer, Atmos, Directive};
+use crate::filter::{chain_eval, Filter};
+use crate::freq::FreqGrid;
+use crate::ism::{ground_images, images, Image, RoomBox};
+use crate::C64;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::f64::consts::PI;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Cabinet {
+    pub id: String,
+    pub name: String,
+    pub driver_id: String,
+    pub speaker: Speaker,
+    /// encombrement extérieur L × P × H (m), pour l'obstacle 3D si pas de STL
+    pub size: [f64; 3],
+    /// fichier STL (nom dans le dossier du projet), optionnel
+    #[serde(default)]
+    pub stl: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    /// Réponse connue (mesure REW ou fiche) : dB SPL à 1 m dans l'axe pour 2,83 V, remplace le modèle TS.
+    #[serde(default)]
+    pub measured: Option<crate::curves::Curve>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Source {
+    pub id: String,
+    pub name: String,
+    pub cabinet_id: String,
+    /// centre de la face avant (bouche), m
+    pub position: [f64; 3],
+    #[serde(default)]
+    pub azimuth_deg: f64,
+    #[serde(default)]
+    pub elevation_deg: f64,
+    /// tension aux bornes pour 0 dB de gain (V RMS)
+    #[serde(default = "v283")]
+    pub volts: f64,
+    /// tension max de l'ampli (V RMS) pour le SPL max
+    #[serde(default)]
+    pub amp_vmax: Option<f64>,
+    /// chaîne de filtres (voie DCX)
+    #[serde(default)]
+    pub filters: Vec<Filter>,
+    #[serde(default)]
+    pub gain_db: f64,
+    #[serde(default)]
+    pub delay_ms: f64,
+    #[serde(default)]
+    pub invert: bool,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+fn v283() -> f64 {
+    2.83
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum Environment {
+    /// plein air : sol + air ; size = zone de calcul (x, y, z)
+    Outdoor { size: [f64; 3], ground_absorption: f64, temp_c: f64, rh: f64 },
+    /// salle parallélépipédique ; absorption par face (None = ouverte), ordre des images
+    Room { size: [f64; 3], absorption: [Option<f64>; 6], temp_c: f64, rh: f64, ism_order: usize },
+}
+
+impl Environment {
+    pub fn size(&self) -> [f64; 3] {
+        match self {
+            Environment::Outdoor { size, .. } | Environment::Room { size, .. } => *size,
+        }
+    }
+    fn atmos(&self) -> Atmos {
+        match self {
+            Environment::Outdoor { temp_c, rh, .. } | Environment::Room { temp_c, rh, .. } => Atmos { temp_c: *temp_c, rh: *rh },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Listener {
+    pub name: String,
+    pub position: [f64; 3],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FdtdOptions {
+    pub enabled: bool,
+    pub fmax: f64,
+    pub ppw: f64,
+    pub duration: f64,
+    /// ajoute les caissons comme obstacles
+    pub cabinets_as_obstacles: bool,
+    #[serde(default)]
+    pub snapshots: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub name: String,
+    #[serde(default)]
+    pub notes: String,
+    pub drivers: Vec<Driver>,
+    pub cabinets: Vec<Cabinet>,
+    pub sources: Vec<Source>,
+    pub environment: Environment,
+    pub listeners: Vec<Listener>,
+    /// hauteur du plan de la carte SPL (m)
+    pub map_height: f64,
+    /// pas de la carte analytique (m)
+    pub map_step: f64,
+    pub freq: FreqGrid,
+    pub fdtd: FdtdOptions,
+    /// obstacles supplémentaires (scène, bar, murs...)
+    #[serde(default)]
+    pub obstacles: Vec<Obstacle>,
+}
+
+/// Réponse d'un caisson, avec erreurs lisibles.
+pub fn cabinet_response(p: &Project, cab: &Cabinet, freqs: &[f64], volts: f64, amp: Option<f64>) -> Result<SpeakerResponse, String> {
+    if let Some(c) = &cab.measured {
+        return Ok(measured_response(c, freqs, volts, amp, cab));
+    }
+    let d = p.drivers.iter().find(|d| d.id == cab.driver_id).ok_or(format!("HP « {} » introuvable", cab.driver_id))?;
+    let ts = d.complete().map_err(|e| format!("{} {} : {e}", d.brand, d.model))?;
+    Ok(cab.speaker.simulate(&ts, freqs, volts, amp))
+}
+
+/// Source prête au calcul : réponse complexe à 1 m (4π) × chaîne, directivité, images.
+pub struct Prepared {
+    pub id: String,
+    pub name: String,
+    pub a: Vec<C64>,
+    pub dir: Directive,
+    pub images: Vec<Image>,
+    pub position: [f64; 3],
+}
+
+pub fn prepare(p: &Project, freqs: &[f64]) -> Result<Vec<Prepared>, String> {
+    let mut out = vec![];
+    for s in p.sources.iter().filter(|s| s.enabled) {
+        let cab = p.cabinets.iter().find(|c| c.id == s.cabinet_id).ok_or(format!("caisson « {} » introuvable", s.cabinet_id))?;
+        let r = cabinet_response(p, cab, freqs, s.volts, s.amp_vmax)?;
+        let g = 10f64.powf(s.gain_db / 20.0) * if s.invert { -1.0 } else { 1.0 };
+        let a: Vec<C64> = freqs
+            .iter()
+            .zip(r.p1m_free.iter())
+            .map(|(&f, &p1)| p1 * chain_eval(&s.filters, f) * g * C64::from_polar(1.0, -2.0 * PI * f * s.delay_ms * 1e-3))
+            .collect();
+        let radius = (r.radiating_area / PI).sqrt();
+        let dir = Directive { radius, axis: aim_vector(s.azimuth_deg, s.elevation_deg), floor_db: -20.0 };
+        let ims = match &p.environment {
+            Environment::Outdoor { ground_absorption, .. } => ground_images(s.position, *ground_absorption),
+            Environment::Room { size, absorption, ism_order, .. } => images(&RoomBox { size: *size, absorption: *absorption }, s.position, *ism_order),
+        };
+        out.push(Prepared { id: s.id.clone(), name: s.name.clone(), a, dir, images: ims, position: s.position });
+    }
+    if out.is_empty() {
+        return Err("aucune source active".into());
+    }
+    Ok(out)
+}
+
+/// Résultats FDTD par source (id source → résultat).
+pub type FdtdSet = HashMap<String, FdtdResult>;
+
+/// Fusion FDTD (bas) / analytique (haut) : poids FDTD en fonction de f.
+fn fdtd_weight(f: f64, fmax: f64) -> f64 {
+    let (lo, hi) = (fmax * 0.6, fmax * 0.85);
+    if f <= lo { 1.0 } else if f >= hi { 0.0 } else { 0.5 * (1.0 + (PI * (f - lo) / (hi - lo)).cos()) }
+}
+
+/// H FDTD au point le plus proche d'un plan horizontal ou d'un point d'écoute enregistré.
+fn fdtd_at(r: &FdtdResult, pos: [f64; 3], listener_idx: Option<usize>, k: usize) -> Option<C64> {
+    if let Some(li) = listener_idx {
+        if let Some(h) = r.points_h.get(li) {
+            return Some(h[k]);
+        }
+    }
+    let pl = r.planes.iter().filter(|p| p.axis == "z").min_by(|a, b| (a.coord - pos[2]).abs().partial_cmp(&(b.coord - pos[2]).abs()).unwrap())?;
+    if (pl.coord - pos[2]).abs() > 2.0 * r.dx {
+        return None;
+    }
+    let u = ((pos[0] / pl.du).floor() as isize).clamp(0, pl.nu as isize - 1) as usize;
+    let v = ((pos[1] / pl.du).floor() as isize).clamp(0, pl.nv as isize - 1) as usize;
+    let h = pl.h[k][v * pl.nu + u];
+    if h.re.is_nan() { None } else { Some(C64::new(h.re as f64, h.im as f64)) }
+}
+
+/// Interpolation de la réponse FDTD (calculée sur sa propre grille de fréquences).
+fn fdtd_interp(r: &FdtdResult, pos: [f64; 3], li: Option<usize>, f: f64) -> Option<C64> {
+    let fr = &r.freqs;
+    if fr.is_empty() || f < fr[0] || f > *fr.last().unwrap() {
+        return None;
+    }
+    let i = fr.partition_point(|x| *x < f).min(fr.len() - 1);
+    if i == 0 {
+        return fdtd_at(r, pos, li, 0);
+    }
+    let (a, b) = (fdtd_at(r, pos, li, i - 1)?, fdtd_at(r, pos, li, i)?);
+    let t = (f - fr[i - 1]) / (fr[i] - fr[i - 1]);
+    Some(a * (1.0 - t) + b * t)
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PointResult {
+    pub name: String,
+    pub position: [f64; 3],
+    pub freqs: Vec<f64>,
+    pub total_spl: Vec<f64>,
+    pub total_phase: Vec<f64>,
+    /// par source
+    pub sources: Vec<(String, Vec<f64>)>,
+}
+
+fn h_source(p: &Project, s: &Prepared, fd: Option<&FdtdSet>, pos: [f64; 3], li: Option<usize>, f: f64, atm: &Atmos) -> C64 {
+    let ha = transfer(&s.images, pos, f, &s.dir, atm);
+    if let Some(r) = fd.and_then(|m| m.get(&s.id)) {
+        let w = fdtd_weight(f, p.fdtd.fmax);
+        if w > 0.0 {
+            if let Some(hf) = fdtd_interp(r, pos, li, f) {
+                return hf * w + ha * (1.0 - w);
+            }
+        }
+    }
+    ha
+}
+
+pub fn listener_responses(p: &Project, fd: Option<&FdtdSet>) -> Result<Vec<PointResult>, String> {
+    let freqs = p.freq.freqs();
+    let srcs = prepare(p, &freqs)?;
+    let atm = p.environment.atmos();
+    Ok(p
+        .listeners
+        .par_iter()
+        .enumerate()
+        .map(|(li, l)| {
+            let mut tot = vec![C64::new(0.0, 0.0); freqs.len()];
+            let mut per = vec![];
+            for s in &srcs {
+                let v: Vec<f64> = freqs
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &f)| {
+                        let pr = s.a[k] * h_source(p, s, fd, l.position, Some(li), f, &atm);
+                        tot[k] += pr;
+                        crate::acoustics::spl(pr.norm())
+                    })
+                    .collect();
+                per.push((s.name.clone(), v));
+            }
+            PointResult {
+                name: l.name.clone(),
+                position: l.position,
+                freqs: freqs.clone(),
+                total_spl: tot.iter().map(|c| crate::acoustics::spl(c.norm())).collect(),
+                total_phase: tot.iter().map(|c| c.arg().to_degrees()).collect(),
+                sources: per,
+            }
+        })
+        .collect())
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MapResult {
+    pub z: f64,
+    pub step: f64,
+    pub nx: usize,
+    pub ny: usize,
+    pub freqs: Vec<f64>,
+    /// dB SPL [f][y*nx+x] (NaN = dans un obstacle)
+    pub spl: Vec<Vec<f32>>,
+    /// bandes : (nom, dB SPL [cellule]) — somme énergétique des fréquences de la bande
+    pub bands: Vec<(String, Vec<f32>)>,
+}
+
+/// Carte SPL sur le plan horizontal à p.map_height, aux fréquences `freqs`.
+pub fn spl_map(p: &Project, fd: Option<&FdtdSet>, freqs: &[f64], bands: &[(String, f64, f64)]) -> Result<MapResult, String> {
+    let srcs = prepare(p, freqs)?;
+    let atm = p.environment.atmos();
+    let size = p.environment.size();
+    let step = p.map_step.max(0.05);
+    let nx = (size[0] / step).ceil() as usize;
+    let ny = (size[1] / step).ceil() as usize;
+    let z = p.map_height;
+    let cells: Vec<Vec<f32>> = (0..nx * ny)
+        .into_par_iter()
+        .map(|i| {
+            let pos = [(i % nx) as f64 * step + step / 2.0, (i / nx) as f64 * step + step / 2.0, z];
+            freqs
+                .iter()
+                .enumerate()
+                .map(|(k, &f)| {
+                    let mut tot = C64::new(0.0, 0.0);
+                    for s in &srcs {
+                        tot += s.a[k] * h_source(p, s, fd, pos, None, f, &atm);
+                    }
+                    crate::acoustics::spl(tot.norm()) as f32
+                })
+                .collect()
+        })
+        .collect();
+    let spl: Vec<Vec<f32>> = (0..freqs.len()).map(|k| cells.iter().map(|c| c[k]).collect()).collect();
+    let bands_out = bands
+        .iter()
+        .map(|(name, lo, hi)| {
+            let ks: Vec<usize> = freqs.iter().enumerate().filter(|(_, f)| **f >= *lo && **f <= *hi).map(|(k, _)| k).collect();
+            let v = cells
+                .iter()
+                .map(|c| {
+                    if ks.is_empty() {
+                        return f32::NAN;
+                    }
+                    let e: f64 = ks.iter().map(|&k| 10f64.powf(c[k] as f64 / 10.0)).sum::<f64>() / ks.len() as f64;
+                    (10.0 * e.log10()) as f32
+                })
+                .collect();
+            (name.clone(), v)
+        })
+        .collect();
+    Ok(MapResult { z, step, nx, ny, freqs: freqs.to_vec(), spl, bands: bands_out })
+}
+
+/// Scène FDTD à partir de l'environnement, des caissons (blocs ou STL) et des obstacles.
+pub fn fdtd_scene(p: &Project, meshes: &HashMap<String, crate::stl::Mesh>) -> Scene {
+    let mut materials = vec![];
+    let mut face = |a: Option<f64>, name: &str| match a {
+        Some(a) => {
+            materials.push(Material { name: name.into(), absorption: a });
+            Face::Wall { material: materials.len() - 1 }
+        }
+        None => Face::Open,
+    };
+    let names = ["mur gauche", "mur droit", "mur avant", "mur arrière", "sol", "plafond"];
+    let faces: [Face; 6] = match &p.environment {
+        Environment::Room { absorption, .. } => std::array::from_fn(|i| face(absorption[i], names[i])),
+        Environment::Outdoor { ground_absorption, .. } => std::array::from_fn(|i| if i == 4 { face(Some(*ground_absorption), "sol") } else { Face::Open }),
+    };
+    materials.push(Material { name: "caisson".into(), absorption: 0.02 });
+    let cab_mat = materials.len() - 1;
+    let mut obstacles = p.obstacles.clone();
+    if p.fdtd.cabinets_as_obstacles {
+        for s in p.sources.iter().filter(|s| s.enabled) {
+            if let Some(c) = p.cabinets.iter().find(|c| c.id == s.cabinet_id) {
+                if let Some(m) = c.stl.as_ref().and_then(|f| meshes.get(f)) {
+                    obstacles.push(Obstacle::Mesh { mesh: Some(m.clone()), file: c.stl.clone().unwrap(), material: cab_mat });
+                } else {
+                    // bloc derrière la face avant, orienté selon l'azimut (approx. : axes alignés)
+                    let a = aim_vector(s.azimuth_deg, 0.0);
+                    let (w, d, h) = (c.size[0], c.size[1], c.size[2]);
+                    let along_y = a[1].abs() >= a[0].abs();
+                    let (sx, sy) = if along_y { (w, d) } else { (d, w) };
+                    let back = [-a[0].signum() * if along_y { 0.0 } else { 1.0 }, -a[1].signum() * if along_y { 1.0 } else { 0.0 }];
+                    let cx = s.position[0] + back[0] * sx / 2.0;
+                    let cy = s.position[1] + back[1] * sy / 2.0;
+                    // on laisse une cellule d'air devant la bouche
+                    let margin = 0.05;
+                    let min = [cx - sx / 2.0 + if back[0] > 0.0 { margin } else { 0.0 }, cy - sy / 2.0 + if back[1] > 0.0 { margin } else { 0.0 }, (s.position[2] - h / 2.0).max(0.0)];
+                    let max = [cx + sx / 2.0 - if back[0] < 0.0 { margin } else { 0.0 }, cy + sy / 2.0 - if back[1] < 0.0 { margin } else { 0.0 }, s.position[2] + h / 2.0];
+                    obstacles.push(Obstacle::Cuboid { min, max, material: cab_mat });
+                }
+            }
+        }
+    }
+    Scene { size: p.environment.size(), faces, materials, obstacles }
+}
+
+pub fn fdtd_config(p: &Project) -> FdtdConfig {
+    let fmin = p.freq.fmin.max(15.0);
+    let freqs = FreqGrid::new(fmin, p.fdtd.fmax, 24).freqs();
+    FdtdConfig {
+        fmax: p.fdtd.fmax,
+        ppw: p.fdtd.ppw,
+        duration: p.fdtd.duration,
+        freqs,
+        planes_z: vec![p.map_height],
+        planes_y: vec![],
+        points: p.listeners.iter().map(|l| l.position).collect(),
+        snapshots: p.fdtd.snapshots,
+        sponge_m: 4.0,
+    }
+}
+
+fn measured_response(c: &crate::curves::Curve, freqs: &[f64], volts: f64, amp: Option<f64>, cab: &Cabinet) -> SpeakerResponse {
+    use crate::freq::interp_log;
+    let g = 20.0 * (volts / 2.83).log10();
+    let spl: Vec<f64> = freqs.iter().map(|f| interp_log(&c.freqs, &c.mag, *f) + g).collect();
+    let phase: Vec<f64> = if c.phase.len() == c.freqs.len() {
+        // phase déroulée puis interpolée
+        let mut un = c.phase.clone();
+        for i in 1..un.len() {
+            while un[i] - un[i - 1] > 180.0 { un[i] -= 360.0; }
+            while un[i] - un[i - 1] < -180.0 { un[i] += 360.0; }
+        }
+        freqs.iter().map(|f| interp_log(&c.freqs, &un, *f)).collect()
+    } else {
+        crate::curves::min_phase_deg(&c.freqs, &c.mag, freqs)
+    };
+    // la courbe est prise comme niveau à 1 m dans l'axe (champ libre)
+    let p1m_free = spl.iter().zip(phase.iter()).map(|(l, ph)| C64::from_polar(crate::acoustics::P_REF * 10f64.powf(l / 20.0), ph.to_radians())).collect();
+    let spl_max = spl.iter().map(|l| match amp { Some(va) => l + 20.0 * (va / volts).log10(), None => f64::NAN }).collect();
+    SpeakerResponse {
+        freqs: freqs.to_vec(),
+        spl,
+        phase,
+        z_mag: vec![f64::NAN; freqs.len()],
+        z_phase: vec![f64::NAN; freqs.len()],
+        excursion_mm: vec![0.0; freqs.len()],
+        port_velocity: vec![0.0; freqs.len()],
+        spl_max,
+        p1m_free,
+        radiating_area: cab.size[0] * cab.size[2] * 0.5,
+        volts,
+    }
+}

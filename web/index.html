@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>soundsim — simulation sound system</title>
+<link rel="stylesheet" href="vendor/uPlot.min.css">
+<link rel="stylesheet" href="style.css">
+<script src="vendor/uPlot.iife.min.js"></script>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/controls/OrbitControls.js":"./vendor/OrbitControls.js"}}</script>
+</head>
+<body>
+<header>
+  <strong>soundsim</strong>
+  <select id="projSel"></select>
+  <button id="newProj" title="Nouveau projet">＋</button>
+  <button id="saveProj" class="primary">Enregistrer</button>
+  <span id="dirty" class="muted"></span>
+  <nav>
+    <button data-tab="systeme" class="active">Système</button>
+    <button data-tab="vue3d">Carte 3D</button>
+    <button data-tab="caissons">Caissons</button>
+    <button data-tab="hp">Bibliothèque HP</button>
+    <button data-tab="env">Lieu</button>
+  </nav>
+</header>
+<main>
+  <section id="tab-systeme" class="tab active">
+    <div class="row">
+      <div class="card grow">
+        <h3>Sources (voies du processeur)</h3>
+        <div class="scroll"><table id="srcTable"></table></div>
+        <button id="addSrc">Ajouter une source</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="card grow">
+        <h3>Réponse au point d'écoute <select id="lisSel"></select> <label class="muted"><input type="checkbox" id="showPer" checked> par source</label></h3>
+        <div id="plotPoint" class="plot"></div>
+        <p class="muted" id="pointInfo"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-vue3d" class="tab">
+    <div class="row">
+      <div class="card side">
+        <h3>Carte SPL</h3>
+        <label>Affichage <select id="mapSel"></select></label>
+        <label>Échelle <select id="mapRange"><option value="30">30 dB</option><option value="20">20 dB</option><option value="40">40 dB</option></select></label>
+        <div id="colorbar"></div>
+        <button id="mapCalc">Recalculer la carte</button>
+        <p class="muted" id="mapInfo"></p>
+        <h3>Calcul ondulatoire 3D (FDTD)</h3>
+        <p class="muted small">Résout l'équation des ondes sur une grille 3D en basses fréquences : interférences, modes de salle, diffraction par les caissons. Au-dessus, sources images.</p>
+        <div id="fdtdEst" class="small"></div>
+        <button id="fdtdRun" class="primary">Lancer le calcul 3D</button>
+        <progress id="fdtdProg" max="1" value="0" hidden></progress>
+        <p class="small" id="fdtdMsg"></p>
+        <h3>Propagation</h3>
+        <button id="animBtn">Animer l'onde (plan d'écoute)</button>
+        <label>Source <select id="animSrc"></select></label>
+      </div>
+      <div class="card grow"><div id="three"></div></div>
+    </div>
+  </section>
+
+  <section id="tab-caissons" class="tab">
+    <div class="row">
+      <div class="card side">
+        <h3>Caissons</h3>
+        <ul id="cabList" class="list"></ul>
+        <button id="addCab">Nouveau caisson</button>
+      </div>
+      <div class="card grow" id="cabEdit"></div>
+    </div>
+    <div class="row">
+      <div class="card grow"><h3>Réponse (1 m, demi-espace) et SPL max</h3><div id="plotCabSpl" class="plot"></div></div>
+    </div>
+    <div class="row">
+      <div class="card half"><h3>Impédance</h3><div id="plotCabZ" class="plot small"></div></div>
+      <div class="card half"><h3>Débattement crête (mm)</h3><div id="plotCabX" class="plot small"></div></div>
+    </div>
+  </section>
+
+  <section id="tab-hp" class="tab">
+    <div class="row">
+      <div class="card side">
+        <h3>Bibliothèque de HP</h3>
+        <ul id="drvList" class="list"></ul>
+        <button id="addDrv">Saisir un HP</button>
+        <label class="file">Importer une datasheet (PDF) <input type="file" id="pdfIn" accept=".pdf,.txt"></label>
+      </div>
+      <div class="card grow" id="drvEdit"></div>
+    </div>
+  </section>
+
+  <section id="tab-env" class="tab">
+    <div class="row">
+      <div class="card grow" id="envEdit"></div>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
