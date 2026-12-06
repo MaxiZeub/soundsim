@@ -12,6 +12,7 @@ Logiciel auto-hébergé de simulation de caissons et de sound system, écrit en 
 | Processeur générique : sorties avec chaînes de filtres | LR 12/24/48, Butterworth, Bessel, PEQ, plateaux, passe-tout, gain, délai, polarité | exact |
 | Système : sommation des voies, interférences, alignement | somme complexe des sources (réponse × filtres × propagation) | dépend des modèles de caissons |
 | Propagation 3D basses fréquences : modes de salle, interférences, diffraction par les caissons et obstacles | **FDTD 3D** (équation des ondes, schéma SLF 7 points, parois à impédance de Kowalczyk–van Walstijn, couches absorbantes pour le plein air) | validé : champ libre ±1 dB, premier mode de salle à ±1,5 Hz, plein air ±1,5 dB à 25 m |
+| Calcul 3D sur GPU | même schéma FDTD en WGSL (wgpu / Vulkan, f32) ; repli automatique sur le CPU ; `SOUNDSIM_GPU` = auto / off / force, `SOUNDSIM_GPU_MEM_MB` (défaut 5500) ; `GET /api/gpu` pour le diagnostic | identique au CPU (écart < 0,01 dB, `examples/gpu_check.rs`) |
 | Propagation hautes fréquences | sources images (salle parallélépipédique) ou sol seul (plein air), directivité piston, absorption de l'air ISO 9613-1 | indicative (pas de diffusion ni de directivité mesurée) |
 | Bibliothèque HP | saisie, **import de datasheet PDF 100 % local** (poppler, OCR tesseract pour les scans, aucune IA ni service en ligne), aperçu de la page avec les valeurs surlignées, courbes .frd/.zma/REW | dépend de la fiche |
 | Musique sur la piste | morceau rejoué dans le navigateur à travers des biquads équivalents à chaque sortie ; la carte de chaque sortie est pondérée par son niveau instantané ; écoute par convolution avec la réponse impulsionnelle calculée au point choisi | indicative (somme énergétique des voies, pas de propagation instantanée) |
@@ -25,7 +26,7 @@ La FDTD tourne sous `fmax` (250–400 Hz selon la taille du lieu) ; au-dessus, l
 
 - Directivité réelle des caissons à partir des STEP : maillage Gmsh + BEM (Bempp-cl) dans un conteneur annexe.
 - Absorption des parois par bande d'octave, salles non parallélépipédiques (STL de la salle).
-- FDTD sur GPU (Vulkan / wgpu, Tesla P4) et découpage NUMA.
+- Découpage NUMA du calcul CPU.
 - Import des mesures REW pour comparer simulé / mesuré.
 
 ## Lancer en local

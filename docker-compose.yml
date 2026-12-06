@@ -1,16 +1,27 @@
 # À placer dans /opt/soundsim sur le conteneur LXC « soundsim ».
 services:
   soundsim:
-    image: ghcr.io/maxizeub/soundsim:0.1.2
+    image: ghcr.io/maxizeub/soundsim:0.2.0
     container_name: soundsim
     restart: unless-stopped
     ports:
       - "8080:8080"          # joint par Caddy (192.168.1.203) uniquement, rien d'exposé sur Internet
     environment:
-      SOUNDSIM_THREADS: "20" # threads de calcul (FDTD, cartes)
+      SOUNDSIM_THREADS: "20" # threads de calcul (FDTD CPU, cartes)
+      SOUNDSIM_GPU: auto     # auto = Tesla P4 si visible, sinon CPU ; off = CPU seulement
+      SOUNDSIM_GPU_MEM_MB: "5500"  # P4 partagée avec Plex / Frigate
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics  # « graphics » = pilote Vulkan
       RUST_LOG: info
     volumes:
       - /data/soundsim:/data # projets, bibliothèque HP, résultats 3D (disque Stockage24T)
     cpus: "20"
     mem_limit: 16g
     cpu_shares: 256          # priorité basse face à Plex / Home Assistant
+    # Tesla P4 (nécessite nvidia-container-toolkit dans le CT) ; à retirer si pas de GPU
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

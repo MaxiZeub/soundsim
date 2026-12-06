@@ -912,7 +912,11 @@ async function refreshFdtd() {
   if (!S.pid) return;
   const r = await api(`/projects/${S.pid}/fdtd`);
   const e = r.estimate;
-  $('#fdtdEst').innerHTML = `Grille ${fmt(e.dx * 100, 1)} cm · ${fmt(e.cells_millions, 1)} M cellules · ${fmt(e.ram_mb, 0)} Mo · ${fmt(e.steps, 0)} pas · ${fmt(e.gupdates, 0)} G mises à jour (≈ ${fmt(e.gupdates / 0.6, 0)} s sur le serveur, estimé) · ${r.valid ? '<span class="ok">résultat à jour</span>' : '<span class="warn">pas de résultat à jour</span>'}`;
+  if (!S.gpu) S.gpu = await api('/gpu').catch(() => ({ fdtd_on_gpu: false, adapters: [] }));
+  const gpu = S.gpu.fdtd_on_gpu, gname = (S.gpu.adapters.find(a => a.type !== 'Cpu') || S.gpu.adapters[0] || {}).name;
+  // débits estimés : Xeon E5-2697 v2 ≈ 0,6 G mises à jour/s ; Tesla P4 ≈ 3 G/s (à confirmer en mesure)
+  const rate = gpu ? 3 : 0.6;
+  $('#fdtdEst').innerHTML = `Grille ${fmt(e.dx * 100, 1)} cm · ${fmt(e.cells_millions, 1)} M cellules · ${fmt(e.ram_mb, 0)} Mo · ${fmt(e.steps, 0)} pas · ${fmt(e.gupdates, 0)} G mises à jour (≈ ${fmt(e.gupdates / rate, 0)} s, estimé) · calcul sur <b>${gpu ? 'GPU ' + esc(gname || '') : 'CPU'}</b> · ${r.valid ? '<span class="ok">résultat à jour</span>' : '<span class="warn">pas de résultat à jour</span>'}`;
   $('#animSrc').innerHTML = S.project.sources.filter(s => s.enabled).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   if (r.job) pollJob(r.job[0]);
 }

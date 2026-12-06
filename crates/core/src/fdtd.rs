@@ -126,6 +126,9 @@ pub struct FdtdResult {
     pub snapshots: Vec<Vec<f32>>,
     pub snapshot_dt: f64,
     pub compute_seconds: f64,
+    /// matériel utilisé (« GPU … » ou « CPU … »)
+    #[serde(default)]
+    pub device: String,
 }
 
 const SOLID: u16 = u16::MAX;
@@ -315,64 +318,176 @@ impl Grid {
 }
 
 /// Lance une simulation pour une source ponctuelle (monopôle) à la position `src`.
+/// Préparation commune CPU / GPU : excitation, plans et points enregistrés, analyse fréquentielle.
+pub struct RunSetup {
+    pub steps: usize,
+    pub dt: f64,
+    /// cellule de la source
+    pub si: usize,
+    pub exc: Vec<f32>,
+    /// décimation de la DFT des plans
+    pub dec: usize,
+    pub omega: Vec<f64>,
+    tail: usize,
+    /// plans : (axe, coordonnée, nu, nv, cellules)
+    pub recs: Vec<(&'static str, f64, usize, usize, Vec<usize>)>,
+    pub pts: Vec<usize>,
+    pub snap_every: usize,
+    pub n_snap: usize,
+}
+
+impl RunSetup {
+    pub fn new(grid: &Grid, cfg: &FdtdConfig, src: [f64; 3]) -> Self {
+        let (nx, ny) = (grid.nx, grid.ny);
+        let dt = grid.lambda * grid.dx / C0;
+        let steps = (cfg.duration / dt).ceil() as usize;
+        let sc = grid.nearest_air(grid.cell_of(src));
+        let si = grid.idx(sc[0], sc[1], sc[2]);
+        // excitation : dérivée de gaussienne (pas de composante continue), −20 dB vers 1,3·fmax
+        let sigma = (2.3f64).sqrt() / (PI * cfg.fmax * 1.3);
+        let tc = 4.0 * sigma;
+        let exc = (0..steps)
+            .map(|n| {
+                let t = n as f64 * dt - tc;
+                (-t / sigma * (-(t / sigma).powi(2)).exp()) as f32
+            })
+            .collect();
+        let fs = 1.0 / dt;
+        let dec = ((fs / (6.0 * cfg.fmax)).floor() as usize).max(1);
+        let tail = (steps as f64 * 0.15) as usize;
+        let mut recs = vec![];
+        for &zh in &cfg.planes_z {
+            let iz = grid.cell_of([0.0, 0.0, zh])[2];
+            let (nu, nv) = (grid.useful[0], grid.useful[1]);
+            let (ox, oy) = (grid.origin[0], grid.origin[1]);
+            let cells: Vec<usize> = (0..nv).flat_map(|v| (0..nu).map(move |u| (iz * ny + v + oy) * nx + u + ox)).collect();
+            recs.push(("z", zh, nu, nv, cells));
+        }
+        for &yv in &cfg.planes_y {
+            let iy = grid.cell_of([0.0, yv, 0.0])[1];
+            let (nu, nv) = (grid.useful[0], grid.useful[2]);
+            let (ox, oz) = (grid.origin[0], grid.origin[2]);
+            let cells: Vec<usize> = (0..nv).flat_map(|v| (0..nu).map(move |u| ((v + oz) * ny + iy) * nx + u + ox)).collect();
+            recs.push(("y", yv, nu, nv, cells));
+        }
+        let pts = cfg.points.iter().map(|p| { let c = grid.nearest_air(grid.cell_of(*p)); grid.idx(c[0], c[1], c[2]) }).collect();
+        let snap_steps = steps.min((steps as f64 * 0.5) as usize); // animation sur la première moitié
+        let snap_every = if cfg.snapshots > 0 { (snap_steps / cfg.snapshots).max(1) } else { usize::MAX };
+        let n_snap = if cfg.snapshots > 0 && recs.first().map(|r| r.0 == "z").unwrap_or(false) { cfg.snapshots.min(steps.div_ceil(snap_every)) } else { 0 };
+        let omega = cfg.freqs.iter().map(|f| 2.0 * PI * f).collect();
+        RunSetup { steps, dt, si, exc, dec, omega, tail, recs, pts, snap_every, n_snap }
+    }
+    /// fenêtre de fin (demi-Hann sur les derniers 15 %)
+    pub fn win(&self, n: usize) -> f64 {
+        if n + self.tail < self.steps { 1.0 } else { 0.5 * (1.0 + (PI * (n + self.tail - self.steps) as f64 / self.tail as f64).cos()) }
+    }
+    /// pas où l'on prend une image du plan horizontal
+    pub fn is_snap(&self, n: usize) -> bool {
+        self.n_snap > 0 && n % self.snap_every == 0 && n / self.snap_every < self.n_snap
+    }
+    /// facteurs de la DFT décimée (fenêtre × décimation incluses) pour le m-ième pas analysé
+    pub fn twiddles(&self, m: usize) -> Vec<Complex32> {
+        let n = m * self.dec;
+        let t = (n + 1) as f64 * self.dt;
+        let w = self.win(n) * self.dec as f64;
+        self.omega.iter().map(|om| { let a = -om * t; Complex32::new((a.cos() * w) as f32, (a.sin() * w) as f32) }).collect()
+    }
+}
+
+/// Mise en forme des résultats bruts (DFT des plans, séries aux points, images).
+pub fn finalize(grid: &Grid, cfg: &FdtdConfig, su: RunSetup, src: [f64; 3], accs: Vec<Vec<Complex32>>, pts_ts: Vec<Vec<f32>>, snapshots: Vec<Vec<f32>>, t0: std::time::Instant, device: String) -> FdtdResult {
+    let (dx, dt, nf) = (grid.dx, su.dt, cfg.freqs.len());
+    let omega = &su.omega;
+    // spectre exact (non décimé) de l'excitation, pour la normalisation
+    let mut gspec = vec![C64::new(0.0, 0.0); nf];
+    for (n, &e) in su.exc.iter().enumerate() {
+        let t = (n + 1) as f64 * dt;
+        for k in 0..nf {
+            gspec[k] += C64::from_polar(e as f64, -omega[k] * t);
+        }
+    }
+    // p(1 m, champ libre) d'un monopôle injecté : G(f) · dx³ / (c² dt² 4π)
+    let pref: Vec<C64> = gspec.iter().map(|g| g * dx.powi(3) / (C0 * C0 * dt * dt * 4.0 * PI)).collect();
+    let planes = su
+        .recs
+        .iter()
+        .zip(accs)
+        .map(|((axis, coord, nu, nv, cells), acc)| {
+            let mut h = vec![vec![Complex32::new(f32::NAN, f32::NAN); cells.len()]; nf];
+            for (j, &ci) in cells.iter().enumerate() {
+                if grid.cls[ci] == SOLID {
+                    continue;
+                }
+                for k in 0..nf {
+                    let v = acc[j * nf + k];
+                    let hv = C64::new(v.re as f64, v.im as f64) / pref[k];
+                    h[k][j] = Complex32::new(hv.re as f32, hv.im as f32);
+                }
+            }
+            PlaneResult { axis: (*axis).into(), coord: *coord, nu: *nu, nv: *nv, du: dx, h }
+        })
+        .collect();
+    // points : DFT pleine résolution, fenêtrée
+    let points_h = pts_ts
+        .par_iter()
+        .map(|ts| {
+            (0..nf)
+                .map(|k| {
+                    let mut acc = C64::new(0.0, 0.0);
+                    for (n, &v) in ts.iter().enumerate() {
+                        acc += C64::from_polar(v as f64 * su.win(n), -omega[k] * (n + 1) as f64 * dt);
+                    }
+                    acc / pref[k]
+                })
+                .collect()
+        })
+        .collect();
+    FdtdResult {
+        source: src,
+        freqs: cfg.freqs.clone(),
+        dx,
+        dt,
+        dims: [grid.nx, grid.ny, grid.nz],
+        steps: su.steps,
+        planes,
+        points_h,
+        points_ir: pts_ts,
+        snapshots,
+        snapshot_dt: if su.n_snap > 0 { su.snap_every as f64 * dt } else { 0.0 },
+        compute_seconds: t0.elapsed().as_secs_f64(),
+        device,
+    }
+}
+
+/// Calcul FDTD : sur le GPU (Vulkan) si disponible et autorisé (SOUNDSIM_GPU = auto | off | force),
+/// sinon sur le CPU (rayon).
 pub fn run(grid: &Grid, cfg: &FdtdConfig, src: [f64; 3], progress: &(dyn Fn(f64) + Sync)) -> FdtdResult {
+    #[cfg(feature = "gpu")]
+    {
+        match crate::fdtd_gpu::run_gpu(grid, cfg, src, progress) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(e) => eprintln!("FDTD GPU indisponible, calcul sur le CPU : {e}"),
+        }
+    }
+    run_cpu(grid, cfg, src, progress)
+}
+
+pub fn run_cpu(grid: &Grid, cfg: &FdtdConfig, src: [f64; 3], progress: &(dyn Fn(f64) + Sync)) -> FdtdResult {
     let t0 = std::time::Instant::now();
+    let su = RunSetup::new(grid, cfg, src);
     let (nx, ny, nz) = (grid.nx, grid.ny, grid.nz);
     let plane = nx * ny;
-    let lambda = grid.lambda;
-    let l2 = (lambda * lambda) as f32;
-    let dx = grid.dx;
-    let dt = lambda * dx / C0;
-    let steps = (cfg.duration / dt).ceil() as usize;
-    let sc = grid.nearest_air(grid.cell_of(src));
-    let si = grid.idx(sc[0], sc[1], sc[2]);
-    // excitation : dérivée de gaussienne (pas de composante continue), −20 dB vers 1,3·fmax
-    let sigma = (2.3f64).sqrt() / (PI * cfg.fmax * 1.3);
-    let tc = 4.0 * sigma;
-    let exc = |n: usize| {
-        let t = n as f64 * dt - tc;
-        -t / sigma * (-(t / sigma).powi(2)).exp()
-    };
-    // décimation pour l'analyse fréquentielle
-    let fs = 1.0 / dt;
-    let dec = ((fs / (6.0 * cfg.fmax)).floor() as usize).max(1);
+    let l2 = (grid.lambda * grid.lambda) as f32;
+    let steps = su.steps;
     let nf = cfg.freqs.len();
-    // fenêtre de fin (demi-Hann sur les derniers 15 %)
-    let tail = (steps as f64 * 0.15) as usize;
-    let win = |n: usize| {
-        if n + tail < steps { 1.0 } else { 0.5 * (1.0 + (PI * (n + tail - steps) as f64 / tail as f64).cos()) }
-    };
-    // plans enregistrés : liste de (axe, coord, indices de cellules)
-    struct Rec { axis: &'static str, coord: f64, nu: usize, nv: usize, cells: Vec<usize>, acc: Vec<Complex32> }
-    let mut recs: Vec<Rec> = vec![];
-    for &zh in &cfg.planes_z {
-        let iz = grid.cell_of([0.0, 0.0, zh])[2];
-        let (nu, nv) = (grid.useful[0], grid.useful[1]);
-        let (ox, oy) = (grid.origin[0], grid.origin[1]);
-        let cells: Vec<usize> = (0..nv).flat_map(|v| (0..nu).map(move |u| (iz * ny + v + oy) * nx + u + ox)).collect();
-        recs.push(Rec { axis: "z", coord: zh, nu, nv, acc: vec![Complex32::new(0.0, 0.0); cells.len() * nf], cells });
-    }
-    for &yv in &cfg.planes_y {
-        let iy = grid.cell_of([0.0, yv, 0.0])[1];
-        let (nu, nv) = (grid.useful[0], grid.useful[2]);
-        let (ox, oz) = (grid.origin[0], grid.origin[2]);
-        let cells: Vec<usize> = (0..nv).flat_map(|v| (0..nu).map(move |u| ((v + oz) * ny + iy) * nx + u + ox)).collect();
-        recs.push(Rec { axis: "y", coord: yv, nu, nv, acc: vec![Complex32::new(0.0, 0.0); cells.len() * nf], cells });
-    }
-    let pts: Vec<usize> = cfg.points.iter().map(|p| { let c = grid.nearest_air(grid.cell_of(*p)); grid.idx(c[0], c[1], c[2]) }).collect();
-    let mut pts_ts: Vec<Vec<f32>> = vec![Vec::with_capacity(steps); pts.len()];
-    let mut src_spec = vec![C64::new(0.0, 0.0); nf];
-    let mut src_ts: Vec<f32> = Vec::with_capacity(steps);
-    let snap_every = if cfg.snapshots > 0 { (steps / cfg.snapshots).max(1) } else { usize::MAX };
-    let snap_steps = steps.min((steps as f64 * 0.5) as usize); // animation sur la première moitié
-    let snap_every = if cfg.snapshots > 0 { (snap_steps / cfg.snapshots).max(1) } else { snap_every };
+    let mut accs: Vec<Vec<Complex32>> = su.recs.iter().map(|r| vec![Complex32::new(0.0, 0.0); r.4.len() * nf]).collect();
+    let mut pts_ts: Vec<Vec<f32>> = vec![Vec::with_capacity(steps); su.pts.len()];
     let mut snapshots: Vec<Vec<f32>> = vec![];
-
     let mut p_now = vec![0f32; nx * ny * nz];
     let mut p_prev = vec![0f32; nx * ny * nz];
     let cls = &grid.cls;
     let table = &grid.table;
-    let omega: Vec<f64> = cfg.freqs.iter().map(|f| 2.0 * PI * f).collect();
     for n in 0..steps {
         // mise à jour : p_prev <- p_next
         {
@@ -404,24 +519,16 @@ pub fn run(grid: &Grid, cfg: &FdtdConfig, src: [f64; 3], progress: &(dyn Fn(f64)
         }
         std::mem::swap(&mut p_now, &mut p_prev);
         // source douce (ajoutée à p^{n+1})
-        let e = exc(n) as f32;
-        p_now[si] += e;
-        src_ts.push(e);
-        // points
-        for (k, &i) in pts.iter().enumerate() {
+        p_now[su.si] += su.exc[n];
+        for (k, &i) in su.pts.iter().enumerate() {
             pts_ts[k].push(p_now[i]);
         }
-        // analyse DFT décimée (temps de p^{n+1} = (n+1) dt ; source ajoutée au même instant)
-        if n % dec == 0 {
-            let t = (n + 1) as f64 * dt;
-            let w = win(n) as f32 * dec as f32;
-            let tw: Vec<Complex32> = omega.iter().map(|om| { let a = -om * t; Complex32::new(a.cos() as f32, a.sin() as f32) * w }).collect();
-            for (k, sp) in src_spec.iter_mut().enumerate() {
-                *sp += C64::new(tw[k].re as f64, tw[k].im as f64) * e as f64 / dec as f64;
-            }
+        // analyse DFT décimée (temps de p^{n+1} = (n+1) dt)
+        if n % su.dec == 0 {
+            let tw = su.twiddles(n / su.dec);
             let pn = &p_now;
-            for r in recs.iter_mut() {
-                r.acc.par_chunks_mut(nf).zip(r.cells.par_iter()).for_each(|(acc, &ci)| {
+            for (r, acc) in su.recs.iter().zip(accs.iter_mut()) {
+                acc.par_chunks_mut(nf).zip(r.4.par_iter()).for_each(|(acc, &ci)| {
                     let v = pn[ci];
                     if v != 0.0 {
                         for k in 0..nf {
@@ -431,73 +538,16 @@ pub fn run(grid: &Grid, cfg: &FdtdConfig, src: [f64; 3], progress: &(dyn Fn(f64)
                 });
             }
         }
-        if cfg.snapshots > 0 && n % snap_every == 0 && snapshots.len() < cfg.snapshots && !recs.is_empty() && recs[0].axis == "z" {
-            snapshots.push(recs[0].cells.iter().map(|&ci| p_now[ci]).collect());
+        if su.is_snap(n) {
+            snapshots.push(su.recs[0].4.iter().map(|&ci| p_now[ci]).collect());
         }
         if n % 200 == 0 {
             progress(n as f64 / steps as f64);
         }
     }
-    // La source a été sommée sans le facteur dec (à chaque pas décimé) alors que les plans ont reçu w·dec :
-    // on refait le spectre source exactement (non décimé) pour la normalisation.
-    let mut gspec = vec![C64::new(0.0, 0.0); nf];
-    for (n, &e) in src_ts.iter().enumerate() {
-        let t = (n + 1) as f64 * dt;
-        for k in 0..nf {
-            gspec[k] += C64::from_polar(e as f64, -omega[k] * t);
-        }
-    }
-    let _ = src_spec;
-    // p(1 m, champ libre) d'un monopôle injecté : G(f) · dx³ / (c² dt² 4π)
-    let pref: Vec<C64> = gspec.iter().map(|g| g * dx.powi(3) / (C0 * C0 * dt * dt * 4.0 * PI)).collect();
-    let planes = recs
-        .into_iter()
-        .map(|r| {
-            let mut h = vec![vec![Complex32::new(f32::NAN, f32::NAN); r.cells.len()]; nf];
-            for (j, &ci) in r.cells.iter().enumerate() {
-                if cls[ci] == SOLID {
-                    continue;
-                }
-                for k in 0..nf {
-                    let v = r.acc[j * nf + k];
-                    let hv = C64::new(v.re as f64, v.im as f64) / pref[k];
-                    h[k][j] = Complex32::new(hv.re as f32, hv.im as f32);
-                }
-            }
-            PlaneResult { axis: r.axis.into(), coord: r.coord, nu: r.nu, nv: r.nv, du: dx, h }
-        })
-        .collect();
-    // points : DFT pleine résolution, fenêtrée
-    let points_h = pts_ts
-        .iter()
-        .map(|ts| {
-            (0..nf)
-                .map(|k| {
-                    let mut acc = C64::new(0.0, 0.0);
-                    for (n, &v) in ts.iter().enumerate() {
-                        acc += C64::from_polar(v as f64 * win(n), -omega[k] * (n + 1) as f64 * dt);
-                    }
-                    acc / pref[k]
-                })
-                .collect()
-        })
-        .collect();
-    let points_ir = pts_ts;
     progress(1.0);
-    FdtdResult {
-        source: src,
-        freqs: cfg.freqs.clone(),
-        dx,
-        dt,
-        dims: [nx, ny, nz],
-        steps,
-        planes,
-        points_h,
-        points_ir,
-        snapshots,
-        snapshot_dt: snap_every as f64 * dt,
-        compute_seconds: t0.elapsed().as_secs_f64(),
-    }
+    let device = format!("CPU ({} threads)", rayon::current_num_threads());
+    finalize(grid, cfg, su, src, accs, pts_ts, snapshots, t0, device)
 }
 
 #[cfg(test)]

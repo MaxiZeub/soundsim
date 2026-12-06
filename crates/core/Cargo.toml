@@ -1,12 +1,20 @@
 [package]
 name = "soundsim-core"
-version = "0.1.5"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
+bytemuck = { version = "1.25.2", optional = true }
 num-complex = { version = "0.4.6", features = ["serde"] }
+pollster = { version = "1.0.3", optional = true }
 rayon = "1.12.0"
 regex = "1.13.2"
 rustfft = "6.4.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+wgpu = { version = "31", default-features = false, features = ["vulkan", "wgsl"], optional = true }
+
+[features]
+default = ["gpu"]
+# FDTD sur GPU (Vulkan via wgpu), repli automatique sur le CPU
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]

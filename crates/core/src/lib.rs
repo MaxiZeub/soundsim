@@ -6,6 +6,8 @@ pub mod datasheet;
 pub mod driver;
 pub mod enclosure;
 pub mod fdtd;
+#[cfg(feature = "gpu")]
+pub mod fdtd_gpu;
 pub mod field;
 pub mod filter;
 pub mod freq;

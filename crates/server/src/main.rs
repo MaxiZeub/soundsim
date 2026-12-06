@@ -168,6 +168,7 @@ async fn main() {
     }
     let api = Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/gpu", get(gpu_ep))
         .route("/library", get(get_library).post(put_driver))
         .route("/library/{id}", axum::routing::delete(del_driver))
         .route("/library/{id}/ts", get(driver_ts))
@@ -460,6 +461,12 @@ async fn ir_ep(State(st): State<AppState>, Path(id): Path<String>, Json(r): Json
     Ok(Json(json!({"fs": fs, "n": n, "ir": base64::engine::general_purpose::STANDARD.encode(b)})).into_response())
 }
 
+/// Matériel de calcul détecté (pour vérifier le passage de la Tesla P4 au conteneur).
+async fn gpu_ep() -> ApiResult {
+    let info = tokio::task::spawn_blocking(soundsim_core::fdtd_gpu::describe).await.map_err(bad)?;
+    Ok(Json(info).into_response())
+}
+
 // ---------- FDTD ----------
 
 async fn fdtd_status(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult {
@@ -523,8 +530,9 @@ async fn fdtd_start(State(st): State<AppState>, Path(id): Path<String>) -> ApiRe
             let bytes = rmp_serde::to_vec(&(fp.clone(), &set)).map_err(|e| e.to_string())?;
             std::fs::write(st3.proj_dir(&id2).map_err(|e| e.1)?.join("fdtd.msgpack"), bytes).map_err(|e| e.to_string())?;
             let secs: f64 = set.values().map(|r| r.compute_seconds).sum();
+            let dev = set.values().next().map(|r| r.device.clone()).unwrap_or_default();
             st3.cache.lock().unwrap().insert(id2.clone(), (fp, Arc::new(set)));
-            Ok(format!("terminé en {secs:.0} s"))
+            Ok(format!("terminé en {secs:.0} s · {dev}"))
         })
         .await;
         let (status, msg) = match res {
